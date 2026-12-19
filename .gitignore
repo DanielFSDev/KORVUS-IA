@@ -23,6 +23,13 @@ desktop.ini
 *.tmp
 *.log
 
+# ROB RUN dataset / training outputs
+tools/robrun-trainer/dataset/
+tools/robrun-trainer/runs/
+tools/robrun-trainer/*.zip
+tools/robrun-trainer/*.pt
+__pycache__/
+
 # License / Protection / Database (private)
 src/Korvus/.mcp.json
 src/Korvus/Other/LicenseManager.cs
