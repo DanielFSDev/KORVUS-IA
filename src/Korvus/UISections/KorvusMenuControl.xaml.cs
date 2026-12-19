@@ -1,0 +1,780 @@
+﻿using Korvus.AILogic;
+using Korvus.Class;
+using Korvus.MouseMovementLibraries.GHubSupport;
+using Korvus.UILibrary;
+using Class;
+using InputLogic;
+using MouseMovementLibraries.ArduinoSupport;
+using Other;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using UILibrary;
+using UISections;
+
+namespace Korvus.Controls
+{
+    public partial class KorvusMenuControl : UserControl
+    {
+        private MainWindow? _mainWindow;
+        private bool _isInitialized;
+        private bool _isDisposed;
+        private bool _suppressMouseMethodSelectionChanged;
+
+        private readonly Dictionary<string, bool> _localMinimizeState = new()
+        {
+            { "Aim Assist", false },
+            { "Aim Config", false },
+            { "Visual Overlay", false }
+        };
+
+        public StackPanel AimAssistPanel => AimAssist;
+        public StackPanel AimConfigPanel => AimConfig;
+        public StackPanel VisualOverlayPanel => VisualOverlay;
+        public ScrollViewer KorvusMenuScrollViewer => KorvusMenu;
+
+        public KorvusMenuControl()
+        {
+            InitializeComponent();
+        }
+
+        public void Initialize(MainWindow mainWindow)
+        {
+            if (_isInitialized) return;
+
+            _mainWindow = mainWindow;
+            _isInitialized = true;
+
+            LoadMinimizeStatesFromGlobal();
+
+            AIManager.ImageSizeUpdated += OnImageSizeChanged;
+            MouseManager.MouseMovementFallback += OnMouseMovementFallback;
+
+            LoadAimAssist();
+            LoadAimConfig();
+            LoadVisualOverlay();
+
+            ApplyMinimizeStates();
+        }
+
+        #region Minimize State Management
+
+        private void LoadMinimizeStatesFromGlobal()
+        {
+            foreach (var key in _localMinimizeState.Keys.ToList())
+            {
+                if (Dictionary.minimizeState.ContainsKey(key))
+                {
+                    _localMinimizeState[key] = Dictionary.minimizeState[key];
+                }
+            }
+        }
+
+        private void SaveMinimizeStatesToGlobal()
+        {
+            foreach (var kvp in _localMinimizeState)
+            {
+                Dictionary.minimizeState[kvp.Key] = kvp.Value;
+            }
+        }
+
+        private void ApplyMinimizeStates()
+        {
+            ApplyPanelState("Aim Assist", AimAssistPanel);
+            ApplyPanelState("Aim Config", AimConfigPanel);
+            ApplyPanelState("Visual Overlay", VisualOverlayPanel);
+        }
+
+        private void ApplyPanelState(string stateName, StackPanel panel)
+        {
+            if (_localMinimizeState.TryGetValue(stateName, out bool isMinimized))
+            {
+                SetPanelVisibility(panel, !isMinimized);
+            }
+        }
+
+        private void SetPanelVisibility(StackPanel panel, bool isVisible)
+        {
+            foreach (UIElement child in panel.Children)
+            {
+
+                bool shouldStayVisible = child is ATitle || child is ASpacer || child is ARectangleBottom;
+
+                child.Visibility = shouldStayVisible
+                    ? Visibility.Visible
+                    : (isVisible ? Visibility.Visible : Visibility.Collapsed);
+            }
+        }
+
+        private void TogglePanel(string stateName, StackPanel panel)
+        {
+            if (!_localMinimizeState.ContainsKey(stateName)) return;
+
+            _localMinimizeState[stateName] = !_localMinimizeState[stateName];
+
+            SetPanelVisibility(panel, !_localMinimizeState[stateName]);
+
+            SaveMinimizeStatesToGlobal();
+        }
+
+        #endregion
+
+        #region Menu Section Loaders
+
+        private void LoadAimAssist()
+        {
+            var uiManager = _mainWindow!.uiManager;
+            var builder = new SectionBuilder(this, AimAssist);
+
+            builder
+                .AddTitle("Aim Assist", true, t =>
+                {
+                    uiManager.AT_Aim = t;
+                    t.Minimize.Click += (s, e) =>
+                    {
+                        TogglePanel("Aim Assist", AimAssistPanel);
+                        _mainWindow?.UpdateAimAssistSliderVisibility();
+                    };
+                })
+                .AddToggle("Aim Assist", t =>
+                {
+                    uiManager.T_AimAligner = t;
+                    t.Reader.Click += (s, e) =>
+                    {
+                        if (Dictionary.toggleState["Aim Assist"] && Dictionary.lastLoadedModel == "N/A")
+                        {
+                            Dictionary.toggleState["Aim Assist"] = false;
+                            _mainWindow.UpdateToggleUI(t, false);
+                            LogManager.Log(LogManager.LogLevel.Warning, "Please load a model first", true);
+                        }
+                    };
+                }, tooltip: "Turn aim assist on or off. You must load a model first.")
+                .AddToggle("Constant AI Tracking", t =>
+                {
+                    uiManager.T_ConstantAITracking = t;
+                    t.Reader.Click += (s, e) =>
+                    {
+                        if (Dictionary.toggleState["Constant AI Tracking"])
+                        {
+                            if (Dictionary.lastLoadedModel == "N/A")
+                            {
+                                Dictionary.toggleState["Constant AI Tracking"] = false;
+                                _mainWindow.UpdateToggleUI(t, false);
+                            }
+                            else
+                            {
+                                Dictionary.toggleState["Aim Assist"] = true;
+                                _mainWindow.UpdateToggleUI(uiManager.T_AimAligner, true);
+                            }
+                        }
+                    };
+                }, tooltip: "Always track targets without holding a key. When off, you must hold the aim keybind.")
+                .AddKeyChanger("Aim Keybind", k => uiManager.C_Keybind = k,
+                    tooltip: "The key you hold to activate aim assist.")
+                .AddKeyChanger("Second Aim Keybind", tooltip: "An alternate key to activate aim assist.")
+                .AddToggle("Auto Trigger", t =>
+                {
+                    uiManager.T_AutoTrigger = t;
+                    t.Reader.Click += (s, e) =>
+                    {
+                        if (Dictionary.toggleState["Auto Trigger"] && Dictionary.lastLoadedModel == "N/A")
+                        {
+                            Dictionary.toggleState["Auto Trigger"] = false;
+                            _mainWindow.UpdateToggleUI(t, false);
+                            LogManager.Log(LogManager.LogLevel.Warning, "Please load a model first", true);
+                        }
+                    };
+                }, tooltip: "Automatically click when a target is detected in your crosshair area.")
+                .AddSlider("Auto Trigger Delay", "Delay", 0.01, 0.01, 0.0, 1.0, s =>
+                {
+                    uiManager.S_AutoTriggerDelay = s;
+                    s.SetValueFormatter(v => $"{v:F2}s");
+                    s.Visibility = Dictionary.toggleState["Auto Trigger"] ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "Wait time before firing after detecting a target. Helps avoid accidental shots.")
+                .AddToggle("Cursor Check", t =>
+                {
+                    uiManager.T_CursorCheck = t;
+                }, tooltip: "Only trigger when cursor is directly on target. More accurate but may miss some shots.")
+                .AddToggle("Spray Mode", t =>
+                {
+                    uiManager.T_SprayMode = t;
+                }, tooltip: "Holds down fire continuously while a target is acquired (automatically enables Auto Trigger). Good for automatic weapons.")
+                .AddSlider("Spray Click Delay", "Delay", 0.005, 0.005, 0.005, 0.5, s =>
+                {
+                    uiManager.S_SprayClickDelay = s;
+                    s.SetValueFormatter(v => $"{v:F3}s");
+                    s.Visibility = Dictionary.toggleState["Spray Mode"] ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "Minimum cooldown between spray bursts in Spray Mode.")
+                .AddSeparator();
+        }
+
+        private void LoadAimConfig()
+        {
+            var uiManager = _mainWindow!.uiManager;
+            var builder = new SectionBuilder(this, AimConfig);
+
+            builder
+                .AddTitle("Aim Config", true, t =>
+                {
+                    uiManager.AT_AimConfig = t;
+                    t.Minimize.Click += (s, e) =>
+                    {
+                        TogglePanel("Aim Config", AimConfigPanel);
+                        _mainWindow?.UpdateAimConfigSliderVisibility();
+                    };
+                })
+                .AddDropdown("Mouse Movement Method", d =>
+                {
+                    uiManager.D_MouseMovementMethod = d;
+                    d.DropdownBox.SelectedIndex = -1;
+
+                    _mainWindow.AddDropdownItem(d, AimSettings.DefaultMouseMovementMethod);
+                    _mainWindow.AddDropdownItem(d, "Arduino");
+
+                    d.DropdownBox.SelectionChanged += (s, e) =>
+                    {
+                        if (_isDisposed || _mainWindow == null)
+                            return;
+
+                        if (_suppressMouseMethodSelectionChanged)
+                        {
+                            _mainWindow.UpdateAimConfigSliderVisibility();
+                            return;
+                        }
+
+                        string selectedMethod = AimSettings.NormalizeMouseMovementMethod(GetSelectedDropdownMethod(d));
+                        HandleMouseMovementMethodChanged(selectedMethod);
+                    };
+                }, tooltip: "How mouse movements are sent. Redragon (SendInput) works with any standard mouse; Arduino needs a compatible board.")
+                .AddDropdown("Arduino COM Port", d =>
+                {
+                    uiManager.D_ArduinoComPort = d;
+                    PopulateArduinoComPorts(d);
+
+                    d.DropdownBox.SelectionChanged += (s, e) =>
+                    {
+                        if (_isDisposed || _mainWindow == null)
+                            return;
+
+                        if (d.DropdownBox.SelectedItem is ComboBoxItem item && item.Content != null)
+                        {
+                            string selectedPort = item.Content.ToString()!;
+                            Dictionary.dropdownState["Arduino COM Port"] = selectedPort;
+
+                            if (AimSettings.MouseMovementMethod == "Arduino")
+                            {
+                                MouseManager.ResetSprayState();
+                                ArduinoManager.Dispose();
+                                if (!ArduinoManager.Connect())
+                                {
+                                    ScheduleFallbackToDefaultMethod();
+                                }
+                            }
+                        }
+                    };
+                }, tooltip: "Select the COM Port of your Arduino, or choose Auto to search automatically.")
+
+                .AddDropdown("Aiming Boundaries Alignment", d =>
+                {
+                    d.DropdownBox.SelectedIndex = -1;
+                    uiManager.D_AimingBoundariesAlignment = d;
+                    _mainWindow.AddDropdownItem(d, "Top");
+                    _mainWindow.AddDropdownItem(d, "Center");
+                    _mainWindow.AddDropdownItem(d, "Bottom");
+                }, tooltip: "Where to aim on the detected target box. Center is usually best.");
+
+            AddConfigSliders(builder, uiManager);
+            builder.AddSeparator();
+        }
+
+        private void AddConfigSliders(SectionBuilder builder, UI uiManager)
+        {
+            builder
+                .AddSlider("Mouse Sensitivity (+/-)", "Sensitivity", 5, 1, 1, 150, s =>
+                {
+                    uiManager.S_MouseSensitivity = s;
+                    s.SetValueFormatter(v => $"{v:F0}");
+                }, tooltip: "Aim speed: how much of the distance to the target is covered each correction. ~45-65 is a good starting point.")
+                .AddToggle("X Axis Only", tooltip: "Corrige apenas o eixo horizontal (X) e deixa o eixo vertical (Y) totalmente livre para você controlar. Bom para controlar o recuo na mão.")
+                .AddToggle("Smart Target Filter", t =>
+                {
+                    uiManager.T_SmartTargetFilter = t;
+                }, tooltip: "Filters out false positives using shape/size checks and 2-frame confirmation.")
+                .AddToggle("Masking", t =>
+                {
+                    uiManager.T_Masking = t;
+                }, tooltip: "Ignores detections in the bottom-right weapon/viewmodel zone to reduce false positives.")
+                .AddToggle("Y Axis Percentage Adjustment", t =>
+                {
+                    uiManager.T_YAxisPercentageAdjustment = t;
+                }, tooltip: "Use exact height percentage on the target box instead of Top/Center/Bottom presets.")
+                .AddSlider("Y Offset (%)", "Percent", 1, 1, 5, 95, s =>
+                {
+                    uiManager.S_YOffsetPercent = s;
+                    s.SetValueFormatter(v => $"{v:F0}%");
+                    s.Visibility = Dictionary.toggleState["Y Axis Percentage Adjustment"] ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "Exact vertical aim point on the box (15% = head, 38% = upper chest, 50% = center).")
+                .AddSlider("Y Offset (Up/Down)", "Offset", 1, 1, -150, 150, s =>
+                {
+                    uiManager.S_YOffset = s;
+                }, tooltip: "Move aim point up (negative) or down (positive) in pixels.")
+                .AddSlider("X Offset (Left/Right)", "Offset", 1, 1, -150, 150, s =>
+                {
+                    uiManager.S_XOffset = s;
+                }, tooltip: "Move aim point left (negative) or right (positive) in pixels.");
+        }
+
+        private void LoadVisualOverlay()
+        {
+            var uiManager = _mainWindow!.uiManager;
+            var builder = new SectionBuilder(this, VisualOverlay);
+
+            builder
+                .AddTitle("Visual Overlay", true, t =>
+                {
+                    uiManager.AT_DetectedPlayer = t;
+                    t.Minimize.Click += (s, e) => TogglePanel("Visual Overlay", VisualOverlayPanel);
+                })
+                .AddToggle("FOV", t =>
+                {
+                    uiManager.T_FOV = t;
+                }, tooltip: "Shows a transparent circle on screen representing the area considered by Aim Assist.")
+                .AddSlider("FOV Size", "Size", 10, 10, 60, 640, s =>
+                {
+                    uiManager.S_FOVSize = s;
+                    s.SetValueFormatter(v => $"{v:F0} px");
+                    s.Slider.ValueChanged += (_, _) =>
+                    {
+                        double fovValue = s.Slider.Value;
+                        _mainWindow.ActualFOV = fovValue;
+                        PropertyChanger.PostNewFOVSize(fovValue);
+                    };
+                }, tooltip: "Diameter of the area where the AI detects targets. Updates the FOV circle in real time.")
+                .AddColorChanger("FOV Color", c =>
+                {
+                    uiManager.CC_FOVColor = c;
+                    AttachColorPicker(c, "FOV Color", color => PropertyChanger.PostColor(color));
+                })
+                .AddToggle("Show Detected Player", t =>
+                {
+                    uiManager.T_ShowDetectedPlayer = t;
+                }, tooltip: "Draws bounding boxes around all detected characters on screen, highlighting the primary target.")
+                .AddToggle("Show AI Confidence", t =>
+                {
+                    uiManager.T_ShowAIConfidence = t;
+                }, tooltip: "Displays the AI confidence percentage above each detected character box.")
+                .AddToggle("Show Tracers", t =>
+                {
+                    uiManager.T_ShowTracers = t;
+                }, tooltip: "Draws a guide line from the screen to the primary detected target.")
+                .AddColorChanger("Detected Player Color", c =>
+                {
+                    uiManager.CC_DetectedPlayerColor = c;
+                    AttachColorPicker(c, "Detected Player Color", color => PropertyChanger.PostDPColor(color));
+                })
+                .AddSlider("Border Thickness", "Thickness", 0.5, 0.5, 1.0, 5.0, s =>
+                {
+                    uiManager.S_DPBorderThickness = s;
+                    s.SetValueFormatter(v => $"{v:F1} px");
+                    s.Slider.ValueChanged += (_, _) => PropertyChanger.PostDPWBorderThickness(s.Slider.Value);
+                }, tooltip: "Thickness of the detection box borders.")
+                .AddSlider("Opacity", "Opacity", 0.05, 0.05, 0.1, 1.0, s =>
+                {
+                    uiManager.S_DPOpacity = s;
+                    s.SetValueFormatter(v => $"{v * 100:F0}%");
+                    s.Slider.ValueChanged += (_, _) => PropertyChanger.PostDPWOpacity(s.Slider.Value);
+                }, tooltip: "Transparency level of the character detection boxes.")
+                .AddSeparator();
+        }
+
+        private void AttachColorPicker(AColorChanger colorChanger, string stateKey, Action<Color> onColorChanged)
+        {
+            colorChanger.Reader.Click += (_, _) =>
+            {
+                Color initialColor = Colors.Cyan;
+                if (Dictionary.colorState.TryGetValue(stateKey, out var raw) && raw != null)
+                {
+                    try
+                    {
+                        string? colorText = Convert.ToString(raw);
+                        if (!string.IsNullOrWhiteSpace(colorText) && ColorConverter.ConvertFromString(colorText) is Color parsed)
+                        {
+                            initialColor = parsed;
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                var picker = new ColorPicker(initialColor, UILabels.T(stateKey))
+                {
+                    Owner = _mainWindow
+                };
+
+                picker.ColorChanged += selectedColor =>
+                {
+                    Dictionary.colorState[stateKey] = selectedColor.ToString();
+                    var brush = new SolidColorBrush(selectedColor);
+                    brush.Freeze();
+                    colorChanger.ColorChangingBorder.Background = brush;
+                    onColorChanged(selectedColor);
+                    MainWindow.RequestAutoSave();
+                };
+
+                picker.ShowDialog();
+            };
+        }
+
+        #endregion
+
+        #region Helper Methods
+
+        private void OnImageSizeChanged(int imageSize)
+        {
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+
+                if (_mainWindow?.uiManager.S_FOVSize != null)
+                    UpdateFovSizeSlider(_mainWindow.uiManager.S_FOVSize, imageSize);
+                if (_mainWindow?.uiManager.S_DynamicFOVSize != null)
+                    UpdateFovSizeSlider(_mainWindow.uiManager.S_DynamicFOVSize, imageSize);
+            });
+        }
+        private void UpdateFovSizeSlider(ASlider slider, int imageSize = 640)
+        {
+            if (slider.Slider == null) return;
+            if (imageSize < slider.Slider.Value)
+            {
+                slider.Slider.Value = imageSize;
+            }
+            slider.Slider.Maximum = imageSize;
+        }
+
+        private static string? GetSelectedDropdownMethod(ADropdown dropdown)
+        {
+            if (dropdown.DropdownBox.SelectedItem is ComboBoxItem item)
+                return item.Tag?.ToString() ?? item.Content?.ToString();
+
+            return null;
+        }
+
+        private void HandleMouseMovementMethodChanged(string selectedMethod)
+        {
+            MouseManager.ResetSprayState();
+
+            if (selectedMethod != "LG HUB")
+                LGMouse.Close();
+
+            if (selectedMethod != "Arduino")
+                ArduinoManager.Dispose();
+
+            MouseManager.ClearRuntimeFallback();
+            Dictionary.dropdownState["Mouse Movement Method"] = selectedMethod;
+
+            bool activated = selectedMethod switch
+            {
+                "LG HUB" => new LGHubMain().Load(),
+                "Arduino" => ArduinoManager.Connect(),
+                _ => true
+            };
+
+            if (!activated)
+            {
+                if (selectedMethod == "LG HUB")
+                    LGMouse.Close();
+                else if (selectedMethod == "Arduino")
+                    ArduinoManager.Dispose();
+
+                ScheduleFallbackToDefaultMethod();
+                return;
+            }
+
+            _mainWindow?.UpdateAimConfigSliderVisibility();
+        }
+
+        private void OnMouseMovementFallback(string fallbackMethod)
+        {
+            if (_isDisposed)
+                return;
+
+            ScheduleSelectMethodByName(AimSettings.NormalizeMouseMovementMethod(fallbackMethod));
+        }
+
+        private void ScheduleFallbackToDefaultMethod()
+        {
+            ScheduleSelectMethodByName(AimSettings.DefaultMouseMovementMethod);
+        }
+
+        private void ScheduleSelectMethodByName(string methodName)
+        {
+            Dictionary.dropdownState["Mouse Movement Method"] = methodName;
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null)
+                return;
+
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_isDisposed || _mainWindow == null)
+                    return;
+
+                var dropdown = _mainWindow.uiManager.D_MouseMovementMethod;
+                if (dropdown?.DropdownBox == null)
+                    return;
+
+                int targetIndex = FindDropdownIndexByName(dropdown, methodName);
+                if (targetIndex < 0)
+                    return;
+
+                _suppressMouseMethodSelectionChanged = true;
+                try
+                {
+                    if (dropdown.DropdownBox.SelectedIndex != targetIndex)
+                    {
+                        dropdown.DropdownBox.SelectedIndex = targetIndex;
+                    }
+                    Dictionary.dropdownState["Mouse Movement Method"] = methodName;
+                    _mainWindow.UpdateAimConfigSliderVisibility();
+                }
+                finally
+                {
+                    _suppressMouseMethodSelectionChanged = false;
+                }
+            }));
+        }
+
+        private static int FindDropdownIndexByName(ADropdown dropdown, string methodName)
+        {
+            for (int i = 0; i < dropdown.DropdownBox.Items.Count; i++)
+            {
+                if (dropdown.DropdownBox.Items[i] is ComboBoxItem item)
+                {
+                    string? itemName = item.Tag?.ToString() ?? item.Content?.ToString();
+                    if (string.Equals(itemName, methodName, StringComparison.Ordinal))
+                        return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private void PopulateArduinoComPorts(ADropdown d)
+        {
+            d.DropdownBox.Items.Clear();
+            _mainWindow!.AddDropdownItem(d, "Auto");
+
+            try
+            {
+                string[] ports = System.IO.Ports.SerialPort.GetPortNames();
+                var sortedPorts = ports.Distinct().OrderByDescending(p => {
+                    var m = System.Text.RegularExpressions.Regex.Match(p, @"\d+");
+                    return m.Success ? int.Parse(m.Value) : 0;
+                });
+                foreach (string port in sortedPorts)
+                {
+                    _mainWindow!.AddDropdownItem(d, port);
+                }
+            }
+            catch { }
+
+            string savedPort = "Auto";
+            if (Dictionary.dropdownState.TryGetValue("Arduino COM Port", out var p))
+            {
+                savedPort = p?.ToString() ?? "Auto";
+            }
+
+            int idxToSelect = 0;
+            for (int i = 0; i < d.DropdownBox.Items.Count; i++)
+            {
+                if (d.DropdownBox.Items[i] is ComboBoxItem item && item.Content?.ToString() == savedPort)
+                {
+                    idxToSelect = i;
+                    break;
+                }
+            }
+            d.DropdownBox.SelectedIndex = idxToSelect;
+        }
+
+        public void Dispose()
+        {
+            _isDisposed = true;
+            AIManager.ImageSizeUpdated -= OnImageSizeChanged;
+            MouseManager.MouseMovementFallback -= OnMouseMovementFallback;
+            SaveMinimizeStatesToGlobal();
+            _mainWindow = null;
+        }
+
+        #endregion
+
+        #region Section Builder
+
+        private class SectionBuilder
+        {
+            private readonly KorvusMenuControl _parent;
+            private readonly StackPanel _panel;
+
+            public SectionBuilder(KorvusMenuControl parent, StackPanel panel)
+            {
+                _parent = parent;
+                _panel = panel;
+            }
+
+            public SectionBuilder AddTitle(string title, bool canMinimize, Action<ATitle>? configure = null)
+            {
+                var titleControl = new ATitle(UILabels.T(title), canMinimize, title);
+                configure?.Invoke(titleControl);
+                _panel.Children.Add(titleControl);
+                return this;
+            }
+
+            public SectionBuilder AddToggle(string title, Action<AToggle>? configure = null, string? tooltip = null)
+            {
+                var toggle = _parent.CreateToggle(title, tooltip);
+                configure?.Invoke(toggle);
+                _panel.Children.Add(toggle);
+                return this;
+            }
+
+            public SectionBuilder AddKeyChanger(string title, Action<AKeyChanger>? configure = null, string? defaultKey = null, string? tooltip = null)
+            {
+                var key = defaultKey ?? Dictionary.bindingSettings[title];
+                var keyChanger = _parent.CreateKeyChanger(title, key, tooltip);
+                configure?.Invoke(keyChanger);
+                _panel.Children.Add(keyChanger);
+                return this;
+            }
+
+            public SectionBuilder AddSlider(string title, string label, double frequency, double buttonSteps,
+                double min, double max, Action<ASlider>? configure = null, string? tooltip = null)
+            {
+                var slider = _parent.CreateSlider(title, label, frequency, buttonSteps, min, max, tooltip);
+                configure?.Invoke(slider);
+                _panel.Children.Add(slider);
+                return this;
+            }
+
+            public SectionBuilder AddDropdown(string title, Action<ADropdown>? configure = null, string? tooltip = null)
+            {
+                var dropdown = _parent.CreateDropdown(title, tooltip);
+                configure?.Invoke(dropdown);
+                _panel.Children.Add(dropdown);
+                return this;
+            }
+
+            public SectionBuilder AddColorChanger(string title, Action<AColorChanger>? configure = null)
+            {
+                var colorChanger = _parent.CreateColorChanger(title);
+                configure?.Invoke(colorChanger);
+                _panel.Children.Add(colorChanger);
+                return this;
+            }
+
+            public SectionBuilder AddButton(string title, Action<APButton>? configure = null, string? tooltip = null)
+            {
+                var button = new APButton(UILabels.T(title), UILabels.T(tooltip));
+                configure?.Invoke(button);
+                _panel.Children.Add(button);
+                return this;
+            }
+
+            public SectionBuilder AddFileLocator(string title, Action<AFileLocator>? configure = null,
+                string filter = "All files (*.*)|*.*", string dlExtension = "")
+            {
+                var fileLocator = new AFileLocator(title, title, filter, dlExtension);
+                configure?.Invoke(fileLocator);
+                _panel.Children.Add(fileLocator);
+                return this;
+            }
+
+            public SectionBuilder AddSeparator()
+            {
+                _panel.Children.Add(new ARectangleBottom());
+                _panel.Children.Add(new ASpacer());
+                return this;
+            }
+        }
+
+        #endregion
+
+        #region Control Creation Methods
+
+        private AToggle CreateToggle(string title, string? tooltip = null)
+        {
+            var toggle = new AToggle(UILabels.T(title), UILabels.T(tooltip));
+            _mainWindow!.toggleInstances[title] = toggle;
+
+            if (Dictionary.toggleState[title])
+                toggle.EnableSwitch();
+            else
+                toggle.DisableSwitch();
+
+            toggle.Reader.Click += (sender, e) =>
+            {
+                Dictionary.toggleState[title] = !Dictionary.toggleState[title];
+                _mainWindow.UpdateToggleUI(toggle, Dictionary.toggleState[title]);
+                _mainWindow.Toggle_Action(title);
+                MainWindow.RequestAutoSave();
+            };
+
+            return toggle;
+        }
+
+        private AKeyChanger CreateKeyChanger(string title, string keybind, string? tooltip = null)
+        {
+            var keyChanger = new AKeyChanger(UILabels.T(title), keybind, UILabels.T(tooltip));
+
+            keyChanger.Reader.Click += (sender, e) =>
+            {
+                keyChanger.KeyNotifier.Content = "...";
+                _mainWindow!.bindingManager.StartListeningForBinding(title);
+
+                Action<string, string>? bindingSetHandler = null;
+                bindingSetHandler = (bindingId, key) =>
+                {
+                    if (bindingId == title)
+                    {
+                        keyChanger.KeyNotifier.Content = KeybindNameManager.ConvertToRegularKey(key);
+                        Dictionary.bindingSettings[bindingId] = key;
+                        _mainWindow.bindingManager.OnBindingSet -= bindingSetHandler;
+                        MainWindow.RequestAutoSave();
+                    }
+                };
+
+                _mainWindow.bindingManager.OnBindingSet += bindingSetHandler;
+            };
+
+            return keyChanger;
+        }
+
+        private ASlider CreateSlider(string title, string label, double frequency, double buttonSteps,
+            double min, double max, string? tooltip = null)
+        {
+            var slider = new ASlider(UILabels.T(title), UILabels.T(label), buttonSteps, UILabels.T(tooltip))
+            {
+                Slider = { Minimum = min, Maximum = max, TickFrequency = frequency }
+            };
+
+            slider.Slider.Value = Dictionary.sliderSettings.TryGetValue(title, out var value) ? value : min;
+            slider.Slider.ValueChanged += (s, e) =>
+            {
+                Dictionary.sliderSettings[title] = slider.Slider.Value;
+                MainWindow.RequestAutoSave();
+            };
+
+            return slider;
+        }
+
+        private ADropdown CreateDropdown(string title, string? tooltip = null) => new(UILabels.T(title), title, UILabels.T(tooltip));
+
+        private AColorChanger CreateColorChanger(string title)
+        {
+            var colorChanger = new AColorChanger(UILabels.T(title));
+            colorChanger.ColorChangingBorder.Background =
+                (Brush)new BrushConverter().ConvertFromString(Dictionary.colorState[title]);
+            return colorChanger;
+        }
+
+        #endregion
+    }
+}

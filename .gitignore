@@ -1,0 +1,36 @@
+# Build outputs
+bin/
+obj/
+dist/
+!src/Korvus/MouseMovementLibraries/GHubSupport/dist/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.cache
+*.rsuser
+
+# NuGet
+packages/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Temp
+*.tmp
+*.log
+
+# License / Protection / Database (private)
+src/Korvus/.mcp.json
+src/Korvus/Other/LicenseManager.cs
+src/Korvus/Other/LicenseGuard.cs
+src/Korvus/Other/DataProtection.cs
+src/Korvus/Other/HardwareId.cs
+src/Korvus/Protection/
+src/Korvus/AILogic/ModelProtection.cs
+src/Korvus/Visuality/KeyWindow.xaml
+src/Korvus/Visuality/KeyWindow.xaml.cs
+supabase/
