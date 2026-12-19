@@ -30,7 +30,8 @@ namespace InputLogic
 
         private static readonly System.Diagnostics.Stopwatch _aimClock = System.Diagnostics.Stopwatch.StartNew();
 
-        private const double SensitivityRatePerUnit = 0.18;
+        // Calibrated for true 1:1 physical screen pixel error (independent of model IMAGE_SIZE).
+        private const double SensitivityRatePerUnit = 0.45;
 
         private const double MaxAimDeltaSeconds = 0.035;
 

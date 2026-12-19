@@ -102,6 +102,10 @@
   </ItemGroup>
 
 	<ItemGroup>
+		<EmbeddedResource Include="Casino\Data\roleta_digit_templates.bin" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<Resource Include="Graphics\Korvus.ico" />
 		<Resource Include="Graphics\Korvus.png" />
 		<Resource Include="Graphics\Fonts\akony.otf" />

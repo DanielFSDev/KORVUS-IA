@@ -10,10 +10,10 @@
         theme:ThemeBehavior.AutoRegister="True"
         mc:Ignorable="d"
         Title="Korvus"
-        Height="444"
+        Height="480"
         MinHeight="444"
-        Width="670"
-        MinWidth="670"
+        Width="740"
+        MinWidth="720"
         WindowStyle="None"
         ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
@@ -147,7 +147,7 @@
                                     </Border.Effect>
                                 </Border>
 
-                                <UniformGrid x:Name="NavTabs" Rows="1" Columns="4">
+                                <UniformGrid x:Name="NavTabs" Rows="1" Columns="5">
                                     <Ant:Button x:Name="Menu1B"
                                                 Tag="KorvusMenu"
                                                 theme:ThemeBehavior.Theme="Theme:EffectBrush"
@@ -157,11 +157,27 @@
                                                 BorderBrush="Transparent"
                                                 Foreground="#F2FFFFFF"
                                                 Cursor="Hand"
-                                                Padding="14,0"
+                                                Padding="12,0"
                                                 Click="MenuSwitch">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <TextBlock Text="&#xE1D2;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
-                                            <TextBlock Text="Mira" FontSize="12.5" Margin="7,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                                            <TextBlock Text="Mira" FontSize="12.5" Margin="6,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                                        </StackPanel>
+                                    </Ant:Button>
+                                    <Ant:Button x:Name="MenuCasinoB"
+                                                Tag="CasinoMenu"
+                                                theme:ThemeBehavior.Theme="Theme:EffectBrush"
+                                                EffectBrush="{DynamicResource ThemeColor}"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                BorderBrush="Transparent"
+                                                Foreground="#F2FFFFFF"
+                                                Cursor="Hand"
+                                                Padding="12,0"
+                                                Click="MenuSwitch">
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Cassino" FontSize="12.5" Margin="6,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
                                         </StackPanel>
                                     </Ant:Button>
                                     <Ant:Button x:Name="Menu2B"
@@ -173,11 +189,11 @@
                                                 BorderBrush="Transparent"
                                                 Foreground="#F2FFFFFF"
                                                 Cursor="Hand"
-                                                Padding="14,0"
+                                                Padding="12,0"
                                                 Click="MenuSwitch">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <TextBlock Text="&#xE8E5;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
-                                            <TextBlock Text="Modelo" FontSize="12.5" Margin="7,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                                            <TextBlock Text="Modelo" FontSize="12.5" Margin="6,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
                                         </StackPanel>
                                     </Ant:Button>
                                     <Ant:Button x:Name="Menu3B"
@@ -189,11 +205,11 @@
                                                 BorderBrush="Transparent"
                                                 Foreground="#F2FFFFFF"
                                                 Cursor="Hand"
-                                                Padding="14,0"
+                                                Padding="12,0"
                                                 Click="MenuSwitch">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
-                                            <TextBlock Text="Config" FontSize="12.5" Margin="7,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                                            <TextBlock Text="Config" FontSize="12.5" Margin="6,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
                                         </StackPanel>
                                     </Ant:Button>
                                     <Ant:Button x:Name="Menu4B"
@@ -205,11 +221,11 @@
                                                 BorderBrush="Transparent"
                                                 Foreground="#F2FFFFFF"
                                                 Cursor="Hand"
-                                                Padding="14,0"
+                                                Padding="12,0"
                                                 Click="MenuSwitch">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <TextBlock Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
-                                            <TextBlock Text="Sobre" FontSize="12.5" Margin="7,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                                            <TextBlock Text="Sobre" FontSize="12.5" Margin="6,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Atkinson Hyperlegible}"/>
                                         </StackPanel>
                                     </Ant:Button>
                                 </UniformGrid>

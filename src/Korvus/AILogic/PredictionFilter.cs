@@ -5,6 +5,46 @@ namespace Korvus.AILogic
 {
     internal static class PredictionFilter
     {
+        private static readonly string[] IgnoredDistractionKeywords =
+        {
+            "animal", "statue", "estatua", "estátua", "dog", "cat", "bird", "deer",
+            "horse", "cow", "npc", "civil", "civilian", "car_empty", "empty_car",
+            "mannequin", "dummy", "prop", "ignore", "background", "vehicle_empty"
+        };
+
+        private static readonly string[] CompactTargetKeywords =
+        {
+            "head", "cabeca", "cabeça", "car", "carro", "veh", "driver", "passenger", "window", "occluded"
+        };
+
+        internal static bool IsIgnoredDistractionClass(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className))
+                return false;
+
+            string lower = className.Trim().ToLowerInvariant();
+            for (int i = 0; i < IgnoredDistractionKeywords.Length; i++)
+            {
+                if (lower.Contains(IgnoredDistractionKeywords[i], StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool IsCompactTargetClass(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className))
+                return false;
+
+            string lower = className.Trim().ToLowerInvariant();
+            for (int i = 0; i < CompactTargetKeywords.Length; i++)
+            {
+                if (lower.Contains(CompactTargetKeywords[i], StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
         internal static List<Prediction> CreatePredictions(
             Tensor<float> outputTensor,
             Rectangle detectionBox,
@@ -19,7 +59,8 @@ namespace Korvus.AILogic
             float fovMinY,
             float fovMaxY,
             bool applySmartFilter = true,
-            bool maskWeaponZone = false)
+            bool maskWeaponZone = false,
+            bool circularFov = true)
         {
             int selectedClassId = ResolveSelectedClassId(modelClasses, selectedClass);
 
@@ -57,6 +98,12 @@ namespace Korvus.AILogic
                     {
                         for (int classId = 0; classId < numClasses; classId++)
                         {
+                            if (modelClasses.TryGetValue(classId, out string? candidateName) &&
+                                IsIgnoredDistractionClass(candidateName))
+                            {
+                                continue;
+                            }
+
                             float classConfidence = outputTensor[0, 4 + classId, i];
                             if (classConfidence > bestConfidence)
                             {
@@ -74,22 +121,39 @@ namespace Korvus.AILogic
 
                 if (bestConfidence < minConfidence) continue;
 
+                string resolvedClassName = modelClasses.GetValueOrDefault(bestClassId, $"Class_{bestClassId}");
+                if (selectedClassId == -1 && IsIgnoredDistractionClass(resolvedClassName))
+                    continue;
+
                 float xMin = xCenter - width / 2;
                 float yMin = yCenter - height / 2;
                 float xMax = xCenter + width / 2;
                 float yMax = yCenter + height / 2;
 
-                float dxFov = xCenter - fovCenterX;
-                float dyFov = yCenter - fovCenterY;
-                if ((dxFov * dxFov) + (dyFov * dyFov) > fovRadiusSq) continue;
+                if (circularFov)
+                {
+                    float dxFov = xCenter - fovCenterX;
+                    float dyFov = yCenter - fovCenterY;
+                    if ((dxFov * dxFov) + (dyFov * dyFov) > fovRadiusSq) continue;
+                }
+                else
+                {
+                    if (xCenter < fovMinX || xCenter > fovMaxX || yCenter < fovMinY || yCenter > fovMaxY) continue;
+                }
 
                 if (applySmartFilter)
                 {
-                    if (width < minBoxWidth || height < minBoxHeight) continue;
+                    bool compactClass = IsCompactTargetClass(resolvedClassName);
+                    float effMinW = compactClass ? MathF.Max(4f, imageSize * 0.010f) : minBoxWidth;
+                    float effMinH = compactClass ? MathF.Max(5f, imageSize * 0.014f) : minBoxHeight;
+                    float maxAspect = compactClass ? 1.85f : 1.45f;
+                    float minAspect = compactClass ? 0.22f : 0.14f;
+
+                    if (width < effMinW || height < effMinH) continue;
                     if (width > maxBoxWidth || height > maxBoxHeight) continue;
 
                     float aspectRatio = width / height;
-                    if (aspectRatio > 1.35f || aspectRatio < 0.14f) continue;
+                    if (aspectRatio > maxAspect || aspectRatio < minAspect) continue;
                 }
 
                 if (maskWeaponZone)
@@ -105,7 +169,7 @@ namespace Korvus.AILogic
                     Rectangle = new RectangleF(xMin, yMin, width, height),
                     Confidence = bestConfidence,
                     ClassId = bestClassId,
-                    ClassName = modelClasses.GetValueOrDefault(bestClassId, $"Class_{bestClassId}"),
+                    ClassName = resolvedClassName,
                     CenterXTranslated = xCenter / imageSize,
                     CenterYTranslated = yCenter / imageSize,
                     ScreenCenterX = detectionBox.Left + xCenter,

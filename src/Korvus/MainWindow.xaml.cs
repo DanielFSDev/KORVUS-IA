@@ -73,7 +73,7 @@ namespace Korvus
         private static MainWindow? _instance;
         private DispatcherTimer? _autoSaveTimer;
 
-        private static readonly string[] MenuNames = { "KorvusMenu", "ModelMenu", "SettingsMenu", "AboutMenu" };
+        private static readonly string[] MenuNames = { "KorvusMenu", "CasinoMenu", "ModelMenu", "SettingsMenu", "AboutMenu" };
 
         #endregion
 
@@ -736,6 +736,9 @@ namespace Korvus
             if (_menuControls["KorvusMenu"] is KorvusMenuControl korvusmenu)
                 korvusmenu.Dispose();
 
+            if (_menuControls.TryGetValue("CasinoMenu", out var casinoCtrl) && casinoCtrl is CasinoMenuControl casinoMenu)
+                casinoMenu.Dispose();
+
             if (_menuControls["SettingsMenu"] is SettingsMenuControl settingsMenu)
                 settingsMenu.Dispose();
 
@@ -823,6 +826,7 @@ namespace Korvus
         private UserControl CreateMenuControl(string menuName) => menuName switch
         {
             "KorvusMenu" => new KorvusMenuControl(),
+            "CasinoMenu" => new CasinoMenuControl(),
             "ModelMenu" => new ModelMenuControl(),
             "SettingsMenu" => new SettingsMenuControl(),
             "AboutMenu" => new AboutMenuControl(),
@@ -839,6 +843,11 @@ namespace Korvus
                         korvusmenu.Initialize(this);
                         CurrentScrollViewer = korvusmenu.KorvusMenuScrollViewer;
                         LoadDropdownStates();
+                        break;
+
+                    case CasinoMenuControl casinoMenu:
+                        casinoMenu.Initialize(this);
+                        CurrentScrollViewer = casinoMenu.CasinoMenuScrollViewer;
                         break;
 
                     case ModelMenuControl modelMenu:
@@ -876,6 +885,7 @@ namespace Korvus
             CurrentScrollViewer = control switch
             {
                 KorvusMenuControl korvusmenu => korvusmenu.KorvusMenuScrollViewer,
+                CasinoMenuControl casino => casino.CasinoMenuScrollViewer,
                 ModelMenuControl model => model.ModelMenuScrollViewer,
                 SettingsMenuControl settings => settings.SettingsMenuScrollViewer,
                 AboutMenuControl about => about.AboutMenuScrollViewer,
@@ -1225,6 +1235,8 @@ namespace Korvus
                     UpdateToggleUI(toggles[i], false);
             }
             MouseManager.EmergencyReleaseMouseButton();
+            if (_menuControls.TryGetValue("CasinoMenu", out var casinoCtrl) && casinoCtrl is CasinoMenuControl casinoMenu)
+                casinoMenu.EmergencyDisableAutoBet();
             LogManager.Log(LogManager.LogLevel.Info, "[Emergency Stop Keybind] Disabled all AI features.", true);
         }
 

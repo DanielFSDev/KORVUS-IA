@@ -1,4 +1,5 @@
 ﻿using AILogic;
+using Korvus.Casino;
 using Korvus.Class;
 using Class;
 using InputLogic;
@@ -9,6 +10,7 @@ using Other;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -96,9 +98,6 @@ namespace Korvus.AILogic
         private int detectedY { get; set; }
 
         public double AIConf = 0;
-
-        private float _scaleX => ScreenWidth / (float)IMAGE_SIZE;
-        private float _scaleY => ScreenHeight / (float)IMAGE_SIZE;
 
         private DenseTensor<float>? _reusableTensor;
         private float[]? _reusableInputArray;
@@ -545,19 +544,19 @@ namespace Korvus.AILogic
                                     continue;
                                 }
 
-                                using (Benchmark("AutoTrigger"))
-                                {
-                                    await AutoTrigger();
-                                }
-
                                 using (Benchmark("CalculateCoordinates"))
                                 {
-                                    CalculateCoordinates(Dictionary.DetectedPlayerOverlay, closestPrediction.Value, _scaleX, _scaleY);
+                                    CalculateCoordinates(Dictionary.DetectedPlayerOverlay, closestPrediction.Value);
                                 }
 
                                 using (Benchmark("HandleAim"))
                                 {
                                     HandleAim(closestPrediction.Value);
+                                }
+
+                                using (Benchmark("AutoTrigger"))
+                                {
+                                    await AutoTrigger();
                                 }
 
                                 totalTime += stopwatch.ElapsedMilliseconds;
@@ -628,7 +627,7 @@ namespace Korvus.AILogic
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private async Task AutoTrigger()
         {
-            if (_suppressOutputActions)
+            if (_suppressOutputActions || CasinoAutoBetController.IsAutoBettingActive)
             {
                 MouseManager.ResetSprayState();
                 return;
@@ -679,9 +678,12 @@ namespace Korvus.AILogic
             }
         }
 
-        private async void UpdateFOV()
+        private void UpdateFOV()
         {
-            if (AimSettings.DetectionAreaType == "Closest to Mouse" && AimSettings.ShowFov)
+            if (AimSettings.DetectionAreaType != "Closest to Mouse" || !AimSettings.ShowFov)
+                return;
+
+            try
             {
                 var mousePosition = WinAPICaller.GetCursorPosition();
 
@@ -694,11 +696,15 @@ namespace Korvus.AILogic
                 var displayRelativeY = mousePosition.Y - DisplayManager.ScreenTop;
 
                 var fovWindow = Dictionary.FOVWindow;
-                if (fovWindow != null)
+                var dispatcher = Application.Current?.Dispatcher;
+                if (fovWindow != null && dispatcher != null)
                 {
-                    await Application.Current.Dispatcher.BeginInvoke(() =>
+                    dispatcher.BeginInvoke(() =>
                         fovWindow.CenterAtDisplayPoint(displayRelativeX, displayRelativeY));
                 }
+            }
+            catch
+            {
             }
         }
 
@@ -738,7 +744,7 @@ namespace Korvus.AILogic
             });
         }
 
-        private void CalculateCoordinates(DetectedPlayerWindow? DetectedPlayerOverlay, Prediction closestPrediction, float scaleX, float scaleY)
+        private void CalculateCoordinates(DetectedPlayerWindow? DetectedPlayerOverlay, Prediction closestPrediction)
         {
             AIConf = closestPrediction.Confidence;
 
@@ -756,18 +762,25 @@ namespace Korvus.AILogic
 
             var rect = closestPrediction.Rectangle;
 
-            detectedX = (int)((rect.X + rect.Width / 2) * scaleX + XOffset);
-            detectedY = CalculateDetectedY(scaleX, YOffset, closestPrediction);
+            // CaptureTargetSelector crops IMAGE_SIZE x IMAGE_SIZE in 1:1 physical screen pixels.
+            float rawDx = (rect.X + rect.Width * 0.5f) - (IMAGE_SIZE * 0.5f);
+            detectedX = (int)MathF.Round((ScreenWidth * 0.5f) + rawDx + (float)XOffset);
+            detectedY = CalculateDetectedY(YOffset, closestPrediction);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private int CalculateDetectedY(float uniformScale, double YOffset, Prediction closestPrediction)
+        private int CalculateDetectedY(double YOffset, Prediction closestPrediction)
         {
             var rect = closestPrediction.Rectangle;
             float yBase = rect.Y;
             float yAdjustment;
 
-            if (AimSettings.YAxisPercentageAdjustment)
+            if (PredictionFilter.IsCompactTargetClass(closestPrediction.ClassName))
+            {
+                // Head / in-vehicle occupant boxes are already centered around the exposed head/upper torso.
+                yAdjustment = rect.Height * 0.45f;
+            }
+            else if (AimSettings.YAxisPercentageAdjustment)
             {
                 yAdjustment = rect.Height * (float)(AimSettings.YOffsetPercent / 100.0);
             }
@@ -782,13 +795,13 @@ namespace Korvus.AILogic
                 };
             }
 
-            float rawDy = (yBase + yAdjustment) - (IMAGE_SIZE / 2.0f);
-            return (int)((ScreenHeight / 2.0f) + (rawDy * uniformScale) - YOffset);
+            float rawDy = (yBase + yAdjustment) - (IMAGE_SIZE * 0.5f);
+            return (int)MathF.Round((ScreenHeight * 0.5f) + rawDy - (float)YOffset);
         }
 
         private void HandleAim(Prediction closestPrediction)
         {
-            if (_suppressOutputActions)
+            if (_suppressOutputActions || CasinoAutoBetController.IsAutoBettingActive)
                 return;
 
             if (AimSettings.AimAssist &&
@@ -1491,12 +1504,15 @@ namespace Korvus.AILogic
                 {
                     var labelPath = Path.Combine("bin", "labels", $"{uuid}.txt");
 
-                    float x = (DoLabel.Value.Rectangle.X + DoLabel.Value.Rectangle.Width / 2) / width;
-                    float y = (DoLabel.Value.Rectangle.Y + DoLabel.Value.Rectangle.Height / 2) / height;
-                    float labelWidth = DoLabel.Value.Rectangle.Width / width;
-                    float labelHeight = DoLabel.Value.Rectangle.Height / height;
+                    float x = Math.Clamp((DoLabel.Value.Rectangle.X + DoLabel.Value.Rectangle.Width / 2f) / width, 0f, 1f);
+                    float y = Math.Clamp((DoLabel.Value.Rectangle.Y + DoLabel.Value.Rectangle.Height / 2f) / height, 0f, 1f);
+                    float labelWidth = Math.Clamp(DoLabel.Value.Rectangle.Width / width, 0f, 1f);
+                    float labelHeight = Math.Clamp(DoLabel.Value.Rectangle.Height / height, 0f, 1f);
 
-                    File.WriteAllText(labelPath, $"{DoLabel.Value.ClassId} {x} {y} {labelWidth} {labelHeight}");
+                    string yoloLine = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{DoLabel.Value.ClassId} {x:F6} {y:F6} {labelWidth:F6} {labelHeight:F6}");
+                    File.WriteAllText(labelPath, yoloLine);
                 }
             }
             catch (ArgumentException)
@@ -1559,6 +1575,8 @@ namespace Korvus.AILogic
             _reusableInputArray = null;
             _reusableInputs = null;
             _onnxModel?.Dispose();
+            _modelLockStream?.Dispose();
+            _modelLockStream = null;
             _modeloptions?.Dispose();
             _inferenceGate.Dispose();
         }

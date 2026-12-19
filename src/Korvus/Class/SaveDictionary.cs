@@ -20,7 +20,9 @@ namespace Class
                 "bin",
                 "bin\\configs",
                 "bin\\labels",
-                "bin\\models"
+                "bin\\models",
+                "bin\\models\\casino",
+                "bin\\casino"
             };
 
             foreach (var dir in requiredDirectories)
