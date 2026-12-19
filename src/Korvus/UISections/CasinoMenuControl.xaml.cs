@@ -74,18 +74,26 @@ namespace Korvus.Controls
             _manager?.EmergencyDisableAutoBet("Emergency Stop");
         }
 
+        private ComboBoxItem CreateDarkComboItem(string content, string tag) => new()
+        {
+            Content = content,
+            Tag = tag,
+            Foreground = Brushes.White,
+            FontFamily = TryFindResource("Atkinson Hyperlegible") as FontFamily
+        };
+
         private void PopulateStrategyDropdown()
         {
             _suppressUiEvents = true;
             try
             {
                 StrategyComboBox.Items.Clear();
-                StrategyComboBox.Items.Add(new ComboBoxItem { Content = "Automática (#1 Ranking)", Tag = string.Empty });
+                StrategyComboBox.Items.Add(CreateDarkComboItem("Automática (#1 Ranking)", string.Empty));
 
                 foreach (var (key, label) in RoulettePaperSimulator.StrategyCatalog)
                 {
                     string shortName = label.Split(" (")[0];
-                    StrategyComboBox.Items.Add(new ComboBoxItem { Content = shortName, Tag = key });
+                    StrategyComboBox.Items.Add(CreateDarkComboItem(shortName, key));
                 }
             }
             finally
@@ -107,11 +115,9 @@ namespace Korvus.Controls
                 CasinoOnnxModelComboBox.Items.Clear();
                 if (models.Count == 0)
                 {
-                    CasinoOnnxModelComboBox.Items.Add(new ComboBoxItem
-                    {
-                        Content = "(Nenhum .onnx em bin\\models\\casino)",
-                        Tag = string.Empty
-                    });
+                    CasinoOnnxModelComboBox.Items.Add(CreateDarkComboItem(
+                        "(Nenhum .onnx em bin\\models\\casino)",
+                        string.Empty));
                     CasinoOnnxModelComboBox.SelectedIndex = 0;
                     return;
                 }
@@ -119,7 +125,7 @@ namespace Korvus.Controls
                 int matchIdx = 0;
                 for (int i = 0; i < models.Count; i++)
                 {
-                    CasinoOnnxModelComboBox.Items.Add(new ComboBoxItem { Content = models[i], Tag = models[i] });
+                    CasinoOnnxModelComboBox.Items.Add(CreateDarkComboItem(models[i], models[i]));
                     if (string.Equals(models[i], selected, StringComparison.OrdinalIgnoreCase))
                         matchIdx = i;
                 }

@@ -48,15 +48,55 @@
             </Setter>
         </Style>
 
-        <Style x:Key="CasinoCombo" TargetType="ComboBox">
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="#26181A22"/>
-            <Setter Property="BorderBrush" Value="#3FFFFFFF"/>
-            <Setter Property="BorderThickness" Value="1"/>
+        <Style x:Key="CasinoCombo" TargetType="ComboBox" BasedOn="{StaticResource KorvusComboBox}">
+            <Setter Property="Foreground" Value="#F2FFFFFF"/>
             <Setter Property="FontFamily" Value="{StaticResource Atkinson Hyperlegible}"/>
             <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Padding" Value="8,4"/>
-            <Setter Property="Height" Value="28"/>
+            <Setter Property="Height" Value="30"/>
+        </Style>
+
+        <Style x:Key="CasinoCheckBox" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#EEFFFFFF"/>
+            <Setter Property="FontFamily" Value="{StaticResource Atkinson Hyperlegible}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="CheckBoxBorder"
+                                    Width="16"
+                                    Height="16"
+                                    CornerRadius="4"
+                                    Background="#22FFFFFF"
+                                    BorderBrush="#55FFFFFF"
+                                    BorderThickness="1"
+                                    Margin="0,0,6,0"
+                                    VerticalAlignment="Center">
+                                <Path x:Name="CheckMark"
+                                      Data="M 3 8 L 6.5 11.5 L 13 4.5"
+                                      Stroke="White"
+                                      StrokeThickness="2"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckBoxBorder" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="CheckBoxBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="CheckBoxBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
 
@@ -131,17 +171,13 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
                             <CheckBox x:Name="OverlayCheckBox"
                                       Content="Overlay na Mesa"
-                                      Foreground="#DDFFFFFF"
-                                      FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                      FontSize="11"
+                                      Style="{StaticResource CasinoCheckBox}"
                                       Margin="0,0,12,0"
                                       Checked="OverlayCheckBox_Changed"
                                       Unchecked="OverlayCheckBox_Changed"/>
                             <CheckBox x:Name="LivePreviewCheckBox"
                                       Content="Preview ao Vivo"
-                                      Foreground="#DDFFFFFF"
-                                      FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                      FontSize="11"
+                                      Style="{StaticResource CasinoCheckBox}"
                                       Checked="LivePreviewCheckBox_Changed"
                                       Unchecked="LivePreviewCheckBox_Changed"/>
                         </StackPanel>
@@ -366,11 +402,9 @@
                         <CheckBox x:Name="RequireProfitCheckBox"
                                   Grid.Column="6"
                                   Content="Só Lucro"
-                                  Foreground="#DDFFFFFF"
-                                  FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                  FontSize="11"
+                                  Style="{StaticResource CasinoCheckBox}"
                                   VerticalAlignment="Bottom"
-                                  Margin="0,0,0,5"
+                                  Margin="0,0,0,6"
                                   Checked="StrategyFilter_Changed"
                                   Unchecked="StrategyFilter_Changed"/>
                     </Grid>
@@ -413,17 +447,23 @@
                                     <ColumnDefinition Width="6"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="TargetWindowTextBox"
-                                         Grid.Column="0"
-                                         Text="ROB RUN"
-                                         Foreground="White"
-                                         Background="#26181A22"
-                                         BorderBrush="#3FFFFFFF"
-                                         BorderThickness="1"
-                                         Padding="6,4"
-                                         Height="28"
-                                         FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                         FontSize="11.5"/>
+                                <Border Grid.Column="0"
+                                        Background="#1FFFFFFF"
+                                        BorderBrush="#3AFFFFFF"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Height="30">
+                                    <TextBox x:Name="TargetWindowTextBox"
+                                             Text="ROB RUN"
+                                             Foreground="#F2FFFFFF"
+                                             CaretBrush="White"
+                                             Background="Transparent"
+                                             BorderThickness="0"
+                                             VerticalContentAlignment="Center"
+                                             Padding="8,0"
+                                             FontFamily="{StaticResource Atkinson Hyperlegible}"
+                                             FontSize="11.5"/>
+                                </Border>
                                 <Button Grid.Column="2"
                                         Content="Aplicar"
                                         Style="{StaticResource CasinoActionBtn}"
@@ -536,17 +576,13 @@
                     <StackPanel Orientation="Horizontal">
                         <CheckBox x:Name="RequireForegroundCheckBox"
                                   Content="Só clicar com a janela do jogo em foco"
-                                  Foreground="#DDFFFFFF"
-                                  FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                  FontSize="10.5"
+                                  Style="{StaticResource CasinoCheckBox}"
                                   Margin="0,0,14,0"
                                   Checked="AutoBetSetting_Changed"
                                   Unchecked="AutoBetSetting_Changed"/>
                         <CheckBox x:Name="PauseOnMouseMoveCheckBox"
                                   Content="Pausar se eu mover o mouse"
-                                  Foreground="#DDFFFFFF"
-                                  FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                  FontSize="10.5"
+                                  Style="{StaticResource CasinoCheckBox}"
                                   Checked="AutoBetSetting_Changed"
                                   Unchecked="AutoBetSetting_Changed"/>
                     </StackPanel>

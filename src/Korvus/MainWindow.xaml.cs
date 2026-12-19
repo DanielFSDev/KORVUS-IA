@@ -72,6 +72,9 @@ namespace Korvus
         private static bool _startupComplete;
         private static MainWindow? _instance;
         private DispatcherTimer? _autoSaveTimer;
+        private DispatcherTimer? _robRunSessionTimer;
+        private readonly RobRunSessionMonitor _robRunSessionMonitor = new();
+        private RobRunSessionInfo? _lastRobRunSession;
 
         private static readonly string[] MenuNames = { "KorvusMenu", "CasinoMenu", "ModelMenu", "SettingsMenu", "AboutMenu" };
 
@@ -146,6 +149,7 @@ namespace Korvus
                 CreateAmbientEffects();
                 PlayWindowEntrance();
                 EnhanceUiVisuals();
+                StartRobRunSessionMonitor();
             }
             catch (Exception ex)
             {
@@ -720,6 +724,67 @@ namespace Korvus
         private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
         private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
+        private void StartRobRunSessionMonitor()
+        {
+            UpdateRobRunSessionFooter();
+            _robRunSessionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _robRunSessionTimer.Tick += (_, _) =>
+            {
+                if (!_isShuttingDown)
+                    UpdateRobRunSessionFooter();
+            };
+            _robRunSessionTimer.Start();
+        }
+
+        private void UpdateRobRunSessionFooter()
+        {
+            try
+            {
+                var info = _robRunSessionMonitor.Poll();
+                _lastRobRunSession = info;
+
+                if (RobRunSessionText != null)
+                {
+                    RobRunSessionText.Text = info.DisplayText;
+                    RobRunSessionText.ToolTip = info.InRoom
+                        ? $"{info.CopyText}\nHost: {info.Host}"
+                        : info.DisplayText;
+                }
+
+                if (RobRunSessionDot != null)
+                {
+                    RobRunSessionDot.Fill = info.InRoom
+                        ? new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E))
+                        : (info.GameRunning
+                            ? new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B))
+                            : new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)));
+                }
+
+                if (CopySessionButton != null)
+                {
+                    CopySessionButton.IsEnabled = info.InRoom && !string.IsNullOrEmpty(info.RoomId);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void CopySessionButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_lastRobRunSession == null || !_lastRobRunSession.InRoom)
+                return;
+
+            try
+            {
+                Clipboard.SetText(_lastRobRunSession.CopyText);
+                LogManager.Log(LogManager.LogLevel.Info, $"Sessão copiada: {_lastRobRunSession.CopyText}", true, 2500);
+            }
+            catch
+            {
+            }
+        }
+
         private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
             if (_isShuttingDown)
@@ -727,6 +792,7 @@ namespace Korvus
 
             _isShuttingDown = true;
             _autoSaveTimer?.Stop();
+            _robRunSessionTimer?.Stop();
 
             if (_fileManager?.IsValueCreated == true)
             {
