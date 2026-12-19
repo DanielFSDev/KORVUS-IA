@@ -32,11 +32,11 @@ namespace Korvus.Casino
         public double AutoBetDelaySeconds { get; set; } = 2.5;
         public int AutoBetClickIntervalMs { get; set; } = 120;
         public int AutoBetClicksPerTarget { get; set; } = 1;
-        public int AutoBetMaxBetsPerSession { get; set; } = 0;        // 0 = unlimited
-        public int AutoBetStopWinUnits { get; set; } = 0;             // 0 = disabled
-        public int AutoBetStopLossUnits { get; set; } = 0;            // 0 = disabled
-        public int AutoBetMaxConsecutiveLosses { get; set; } = 0;     // 0 = disabled
-        public bool AutoBetUseParoliProgression { get; set; } = false;
+        public int AutoBetMaxBetsPerSession { get; set; } = 25;       // 0 = unlimited
+        public int AutoBetStopWinUnits { get; set; } = 20;            // 0 = disabled
+        public int AutoBetStopLossUnits { get; set; } = 20;           // 0 = disabled
+        public int AutoBetMaxConsecutiveLosses { get; set; } = 4;     // 0 = disabled
+        public bool AutoBetUseParoliProgression { get; set; } = true;
         public bool AutoBetRequireForeground { get; set; } = true;
         public bool AutoBetPauseOnMouseMove { get; set; } = true;
 
