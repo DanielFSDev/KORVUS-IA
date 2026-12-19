@@ -23,6 +23,7 @@ namespace Korvus.Casino
         int InputWidth,
         int InputHeight,
         bool IsClassification,
+        bool UseDiamondRoi,
         int ClassCount,
         IReadOnlyDictionary<int, string> ClassNames,
         bool UsingAccelerator);
@@ -113,7 +114,12 @@ namespace Korvus.Casino
                         ? (outDims[1] > 0 ? outDims[1] : 37)
                         : (outDims.Length >= 3 && outDims[1] > 4 ? outDims[1] - 4 : 37);
 
-                    var classNames = ParseClassNames(result.Session.ModelMetadata.CustomMetadataMap);
+                    var customMeta = result.Session.ModelMetadata.CustomMetadataMap;
+                    var classNames = ParseClassNames(customMeta);
+                    bool useDiamondRoi =
+                        (customMeta != null && customMeta.TryGetValue("input_region", out string? region) &&
+                         string.Equals(region, "roi_diamond", StringComparison.OrdinalIgnoreCase)) ||
+                        (isClassification && inW <= 160 && inH <= 160);
 
                     _loaded = result;
                     _inputBuffer = new float[3 * inH * inW];
@@ -123,11 +129,14 @@ namespace Korvus.Casino
                         inW,
                         inH,
                         isClassification,
+                        useDiamondRoi,
                         classCount,
                         classNames,
                         usingAccel);
 
-                    string kind = isClassification ? "Classificador" : "YOLOv8 Detector";
+                    string kind = isClassification
+                        ? (useDiamondRoi ? "Classificador ROI" : "Classificador")
+                        : "YOLOv8 Detector";
                     string provider = usingAccel ? OnnxModelSessionFactory.BuildEngineDisplayName : "CPU";
                     statusMessage = $"{_info.FileName} ({kind} {inW}x{inH}, {classCount} classes, {provider})";
                     return true;
@@ -170,25 +179,55 @@ namespace Korvus.Casino
                 int inW = info.InputWidth;
                 int inH = info.InputHeight;
 
-                // Resize BGRA window capture directly into NCHW RGB [0..1]
+                int srcX0 = 0, srcY0 = 0, srcW = frame.Width, srcH = frame.Height;
+                if (info.UseDiamondRoi)
+                {
+                    var (rx0, ry0, rx1, ry1) = RouletteVisionEngine.GetDiamondRoi(frame.Width, frame.Height);
+                    srcX0 = rx0;
+                    srcY0 = ry0;
+                    srcW = Math.Max(1, rx1 - rx0);
+                    srcH = Math.Max(1, ry1 - ry0);
+                }
+
+                // Bilinear resize BGRA source region into NCHW RGB [0..1]
                 int planeSize = inW * inH;
-                double scaleX = frame.Width / (double)inW;
-                double scaleY = frame.Height / (double)inH;
                 int srcStride = frame.Width * 4;
 
                 for (int y = 0; y < inH; y++)
                 {
-                    int sy = Math.Min(frame.Height - 1, (int)(y * scaleY));
-                    int srcRow = sy * srcStride;
+                    double fy = (y + 0.5) * srcH / inH - 0.5;
+                    int y0 = srcY0 + Math.Clamp((int)Math.Floor(fy), 0, srcH - 1);
+                    int y1 = srcY0 + Math.Clamp(y0 - srcY0 + 1, 0, srcH - 1);
+                    double wy = Math.Clamp(fy - Math.Floor(fy), 0.0, 1.0);
+                    int row0 = y0 * srcStride;
+                    int row1 = y1 * srcStride;
                     int dstRow = y * inW;
+
                     for (int x = 0; x < inW; x++)
                     {
-                        int sx = Math.Min(frame.Width - 1, (int)(x * scaleX));
-                        int si = srcRow + sx * 4;
+                        double fx = (x + 0.5) * srcW / inW - 0.5;
+                        int x0 = srcX0 + Math.Clamp((int)Math.Floor(fx), 0, srcW - 1);
+                        int x1 = srcX0 + Math.Clamp(x0 - srcX0 + 1, 0, srcW - 1);
+                        double wx = Math.Clamp(fx - Math.Floor(fx), 0.0, 1.0);
+
+                        int i00 = row0 + x0 * 4;
+                        int i01 = row0 + x1 * 4;
+                        int i10 = row1 + x0 * 4;
+                        int i11 = row1 + x1 * 4;
+
+                        double w00 = (1.0 - wx) * (1.0 - wy);
+                        double w01 = wx * (1.0 - wy);
+                        double w10 = (1.0 - wx) * wy;
+                        double w11 = wx * wy;
+
+                        float b = (float)((frame.BgraPixels[i00] * w00 + frame.BgraPixels[i01] * w01 + frame.BgraPixels[i10] * w10 + frame.BgraPixels[i11] * w11) / 255.0);
+                        float g = (float)((frame.BgraPixels[i00 + 1] * w00 + frame.BgraPixels[i01 + 1] * w01 + frame.BgraPixels[i10 + 1] * w10 + frame.BgraPixels[i11 + 1] * w11) / 255.0);
+                        float r = (float)((frame.BgraPixels[i00 + 2] * w00 + frame.BgraPixels[i01 + 2] * w01 + frame.BgraPixels[i10 + 2] * w10 + frame.BgraPixels[i11 + 2] * w11) / 255.0);
+
                         int di = dstRow + x;
-                        _inputBuffer[di] = frame.BgraPixels[si + 2] * (1f / 255f);                    // R
-                        _inputBuffer[planeSize + di] = frame.BgraPixels[si + 1] * (1f / 255f);        // G
-                        _inputBuffer[2 * planeSize + di] = frame.BgraPixels[si] * (1f / 255f);        // B
+                        _inputBuffer[di] = r;
+                        _inputBuffer[planeSize + di] = g;
+                        _inputBuffer[2 * planeSize + di] = b;
                     }
                 }
 
@@ -269,10 +308,19 @@ namespace Korvus.Casino
                 ? name
                 : bestIdx.ToString(CultureInfo.InvariantCulture);
 
+            if (IsBackgroundClass(label))
+                return new List<CasinoOnnxDetection>();
+
             return new List<CasinoOnnxDetection>
             {
                 new(label, bestIdx, conf, 0.5, 0.162, 0.08, 0.06)
             };
+        }
+
+        private static bool IsBackgroundClass(string label)
+        {
+            string lower = label.Trim().ToLowerInvariant();
+            return lower is "nenhum" or "none" or "empty" or "background" or "bg" or "no_result";
         }
 
         private static List<CasinoOnnxDetection> DecodeYoloV8(

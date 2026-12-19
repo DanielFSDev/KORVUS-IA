@@ -80,7 +80,7 @@ namespace Korvus.Casino
             LastStatus = status;
         }
 
-        public async Task<(bool Placed, bool AbortedByUser, string Status)> ExecuteBetAsync(
+        public async Task<(bool Placed, bool AbortedByUser, int EffectiveClicksPerTarget, string Status)> ExecuteBetAsync(
             IntPtr gameHwnd,
             int winLeft,
             int winTop,
@@ -88,24 +88,25 @@ namespace Korvus.Casino
             int winHeight,
             IReadOnlyList<string> targets,
             CasinoSettings settings,
+            int paroliMultiplier,
             CancellationToken ct)
         {
             if (targets.Count == 0)
             {
                 LastStatus = "Sem alvos ativos para apostar";
-                return (false, false, LastStatus);
+                return (false, false, 0, LastStatus);
             }
 
             if (settings.AutoBetMaxBetsPerSession > 0 && AutoBetsExecutedThisSession >= settings.AutoBetMaxBetsPerSession)
             {
                 LastStatus = $"Limite de {settings.AutoBetMaxBetsPerSession} apostas atingido (pausado)";
-                return (false, true, LastStatus);
+                return (false, true, 0, LastStatus);
             }
 
             if (settings.AutoBetRequireForeground && !WindowCaptureHelper.IsWindowInForeground(gameHwnd))
             {
                 LastStatus = "Ignorado: janela do jogo não está em foco";
-                return (false, false, LastStatus);
+                return (false, false, 0, LastStatus);
             }
 
             int delayMs = (int)Math.Round(settings.AutoBetDelaySeconds * 1000.0);
@@ -119,27 +120,31 @@ namespace Korvus.Casino
                 catch (OperationCanceledException)
                 {
                     LastStatus = "Cancelado";
-                    return (false, false, LastStatus);
+                    return (false, false, 0, LastStatus);
                 }
             }
 
             if (ct.IsCancellationRequested)
             {
                 LastStatus = "Cancelado";
-                return (false, false, LastStatus);
+                return (false, false, 0, LastStatus);
             }
 
             if (settings.AutoBetRequireForeground && !WindowCaptureHelper.IsWindowInForeground(gameHwnd))
             {
                 LastStatus = "Ignorado: foco saiu do jogo antes do clique";
-                return (false, false, LastStatus);
+                return (false, false, 0, LastStatus);
             }
 
-            int clickCountPerTarget = Math.Clamp(settings.AutoBetClicksPerTarget, 1, 5);
+            int baseClicks = Math.Clamp(settings.AutoBetClicksPerTarget, 1, 5);
+            int mult = Math.Clamp(paroliMultiplier, 1, 4);
+            int clickCountPerTarget = Math.Clamp(baseClicks * mult, 1, 20);
             int baseIntervalMs = Math.Clamp(settings.AutoBetClickIntervalMs, 50, 500);
             int totalClicks = 0;
 
-            LastStatus = $"Apostando em {targets.Count} alvo(s)...";
+            LastStatus = mult > 1
+                ? $"Apostando em {targets.Count} alvo(s) (Paroli {mult}x)..."
+                : $"Apostando em {targets.Count} alvo(s)...";
             Interlocked.Increment(ref _activeBetCount);
             try
             {
@@ -148,7 +153,7 @@ namespace Korvus.Casino
                 if (ct.IsCancellationRequested)
                 {
                     LastStatus = "Interrompido";
-                    return (totalClicks > 0, false, LastStatus);
+                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
                 }
 
                 if (!RouletteCore.TableCoordsNorm.TryGetValue(target, out var norm))
@@ -157,7 +162,7 @@ namespace Korvus.Casino
                 if (settings.AutoBetRequireForeground && !WindowCaptureHelper.IsWindowInForeground(gameHwnd))
                 {
                     LastStatus = "Interrompido: foco saiu do jogo";
-                    return (totalClicks > 0, false, LastStatus);
+                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
                 }
 
                 int screenX = winLeft + (int)Math.Round(norm.X * winWidth);
@@ -166,7 +171,7 @@ namespace Korvus.Casino
                 if (!MoveCursorAbsolute(screenX, screenY))
                 {
                     LastStatus = "Falha ao mover cursor (SendInput)";
-                    return (totalClicks > 0, false, LastStatus);
+                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
                 }
 
                 try
@@ -176,7 +181,7 @@ namespace Korvus.Casino
                 catch (OperationCanceledException)
                 {
                     LastStatus = "Interrompido";
-                    return (totalClicks > 0, false, LastStatus);
+                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
                 }
 
                 for (int c = 0; c < clickCountPerTarget; c++)
@@ -184,7 +189,7 @@ namespace Korvus.Casino
                     if (ct.IsCancellationRequested)
                     {
                         LastStatus = "Interrompido";
-                        return (totalClicks > 0, false, LastStatus);
+                        return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
                     }
 
                     if (settings.AutoBetPauseOnMouseMove && GetCursorPos(out POINT curPos))
@@ -194,7 +199,7 @@ namespace Korvus.Casino
                         {
                             LastStatus = "Pausado: movimento manual do mouse detectado";
                             LogManager.Log(LogManager.LogLevel.Warning, "[Cassino Auto-Aposta] Pausado porque o mouse foi movido manualmente.", true, 3000);
-                            return (totalClicks > 0, true, LastStatus);
+                            return (totalClicks > 0, true, clickCountPerTarget, LastStatus);
                         }
                     }
 
@@ -210,7 +215,7 @@ namespace Korvus.Casino
                     catch (OperationCanceledException)
                     {
                         LastStatus = "Interrompido";
-                        return (totalClicks > 0, false, LastStatus);
+                        return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
                     }
                 }
             }
@@ -224,13 +229,14 @@ namespace Korvus.Casino
             {
                 AutoBetsExecutedThisSession++;
                 LastBetTime = DateTime.Now;
-                LastStatus = $"Aposta enviada ({targets.Count} alvos, {totalClicks} cliques) às {LastBetTime:HH:mm:ss}";
+                string multTag = mult > 1 ? $" • Paroli {mult}x" : string.Empty;
+                LastStatus = $"Aposta enviada ({targets.Count} alvos, {totalClicks} cliques{multTag}) às {LastBetTime:HH:mm:ss}";
                 LogManager.Log(LogManager.LogLevel.Info, $"[Cassino Auto-Aposta] {LastStatus}", false);
-                return (true, false, LastStatus);
+                return (true, false, clickCountPerTarget, LastStatus);
             }
 
             LastStatus = "Nenhum alvo válido encontrado na mesa";
-            return (false, false, LastStatus);
+            return (false, false, 0, LastStatus);
         }
 
         private static bool MoveCursorAbsolute(int screenX, int screenY)

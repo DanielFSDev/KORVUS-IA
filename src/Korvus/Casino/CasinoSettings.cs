@@ -15,9 +15,9 @@ namespace Korvus.Casino
         public string GameProfile { get; set; } = "Roleta Europeia (ROB RUN)";
         public string TargetWindowTitle { get; set; } = "ROB RUN";
         public string TargetWindowClass { get; set; } = "UnityWndClass";
-        public CasinoEngineMode EngineMode { get; set; } = CasinoEngineMode.NativeRouletteTemplate;
-        public string SelectedOnnxModel { get; set; } = string.Empty;
-        public double OnnxMinConfidence { get; set; } = 0.55;
+        public CasinoEngineMode EngineMode { get; set; } = CasinoEngineMode.CasinoOnnxModel;
+        public string SelectedOnnxModel { get; set; } = "KORVUS-CASINO-ROLETA.onnx";
+        public double OnnxMinConfidence { get; set; } = 0.65;
 
         public bool OverlayEnabled { get; set; } = true;
         public bool ShowLivePreview { get; set; } = true;
@@ -33,6 +33,10 @@ namespace Korvus.Casino
         public int AutoBetClickIntervalMs { get; set; } = 120;
         public int AutoBetClicksPerTarget { get; set; } = 1;
         public int AutoBetMaxBetsPerSession { get; set; } = 0;        // 0 = unlimited
+        public int AutoBetStopWinUnits { get; set; } = 0;             // 0 = disabled
+        public int AutoBetStopLossUnits { get; set; } = 0;            // 0 = disabled
+        public int AutoBetMaxConsecutiveLosses { get; set; } = 0;     // 0 = disabled
+        public bool AutoBetUseParoliProgression { get; set; } = false;
         public bool AutoBetRequireForeground { get; set; } = true;
         public bool AutoBetPauseOnMouseMove { get; set; } = true;
 
@@ -80,6 +84,12 @@ namespace Korvus.Casino
             if (string.IsNullOrWhiteSpace(TargetWindowTitle))
                 TargetWindowTitle = "ROB RUN";
 
+            if (string.IsNullOrWhiteSpace(SelectedOnnxModel) &&
+                File.Exists(Path.Combine(ModelsDirectory, "KORVUS-CASINO-ROLETA.onnx")))
+            {
+                SelectedOnnxModel = "KORVUS-CASINO-ROLETA.onnx";
+            }
+
             if (RankingMode is not ("estavel" or "roi" or "saldo"))
                 RankingMode = "estavel";
 
@@ -92,6 +102,9 @@ namespace Korvus.Casino
             AutoBetClickIntervalMs = Math.Clamp(AutoBetClickIntervalMs, 50, 500);
             AutoBetClicksPerTarget = Math.Clamp(AutoBetClicksPerTarget, 1, 5);
             AutoBetMaxBetsPerSession = Math.Clamp(AutoBetMaxBetsPerSession, 0, 500);
+            AutoBetStopWinUnits = Math.Clamp(AutoBetStopWinUnits, 0, 500);
+            AutoBetStopLossUnits = Math.Clamp(AutoBetStopLossUnits, 0, 500);
+            AutoBetMaxConsecutiveLosses = Math.Clamp(AutoBetMaxConsecutiveLosses, 0, 20);
         }
 
         public void Save()

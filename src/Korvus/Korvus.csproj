@@ -166,8 +166,10 @@
   <Target Name="CopyModels" AfterTargets="Build">
     <ItemGroup>
       <ModelFiles Include="$(MSBuildThisFileDirectory)..\..\models\*.onnx" />
+      <CasinoModelFiles Include="$(MSBuildThisFileDirectory)..\..\models\casino\*.onnx" />
     </ItemGroup>
     <Copy SourceFiles="@(ModelFiles)" DestinationFolder="$(OutDir)bin\models" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(CasinoModelFiles)" DestinationFolder="$(OutDir)bin\models\casino" SkipUnchangedFiles="true" Condition="'@(CasinoModelFiles)' != ''" />
   </Target>
 
 </Project>

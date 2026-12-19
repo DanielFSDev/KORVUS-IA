@@ -305,7 +305,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Leitura dos Jogos e Estratégias (18 simultâneas)"
+                        <TextBlock Text="Leitura dos Jogos e Estratégias (19 simultâneas • trava anti-troca 3g)"
                                    FontFamily="{StaticResource Atkinson Hyperlegible}"
                                    FontSize="12.5"
                                    FontWeight="Bold"
@@ -541,6 +541,21 @@
                                    FontSize="11"/>
                     </Grid>
 
+                    <!-- Placar real do Auto-Aposta -->
+                    <Border Background="#26090B10"
+                            BorderBrush="#33F59E0B"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="9,6"
+                            Margin="0,2,0,8">
+                        <TextBlock x:Name="RealAutoBetScoreText"
+                                   Text="Placar Real: 0 apostas • Saldo: 0 un. • Erros seg.: 0 • Paroli: 1x"
+                                   Foreground="#F2FFFFFF"
+                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"/>
+                    </Border>
+
                     <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -573,19 +588,52 @@
                         </StackPanel>
                     </Grid>
 
-                    <StackPanel Orientation="Horizontal">
-                        <CheckBox x:Name="RequireForegroundCheckBox"
-                                  Content="Só clicar com a janela do jogo em foco"
+                    <!-- Stop-Win, Stop-Loss e Stop por erros seguidos -->
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock x:Name="StopWinLabel" Text="Stop-Win: Off" Foreground="#FF4ADE80" FontSize="10"/>
+                            <Slider x:Name="StopWinSlider" Minimum="0" Maximum="100" SmallChange="5" TickFrequency="5" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock x:Name="StopLossLabel" Text="Stop-Loss: Off" Foreground="#FFF87171" FontSize="10"/>
+                            <Slider x:Name="StopLossSlider" Minimum="0" Maximum="100" SmallChange="5" TickFrequency="5" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="4">
+                            <TextBlock x:Name="MaxLossesLabel" Text="Stop erros seg.: Off" Foreground="#FFFBBF24" FontSize="10"/>
+                            <Slider x:Name="MaxLossesSlider" Minimum="0" Maximum="10" SmallChange="1" TickFrequency="1" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <WrapPanel Orientation="Horizontal">
+                        <CheckBox x:Name="ParoliProgressionCheckBox"
+                                  Content="Progressão Paroli (1x → 2x → 4x)"
                                   Style="{StaticResource CasinoCheckBox}"
-                                  Margin="0,0,14,0"
+                                  Margin="0,0,14,4"
+                                  Checked="AutoBetSetting_Changed"
+                                  Unchecked="AutoBetSetting_Changed"/>
+                        <CheckBox x:Name="RequireForegroundCheckBox"
+                                  Content="Só clicar com o jogo em foco"
+                                  Style="{StaticResource CasinoCheckBox}"
+                                  Margin="0,0,14,4"
                                   Checked="AutoBetSetting_Changed"
                                   Unchecked="AutoBetSetting_Changed"/>
                         <CheckBox x:Name="PauseOnMouseMoveCheckBox"
                                   Content="Pausar se eu mover o mouse"
                                   Style="{StaticResource CasinoCheckBox}"
+                                  Margin="0,0,0,4"
                                   Checked="AutoBetSetting_Changed"
                                   Unchecked="AutoBetSetting_Changed"/>
-                    </StackPanel>
+                    </WrapPanel>
 
                     <TextBlock Text="Sempre inicia desligado ao abrir o KORVUS. A ficha selecionada no jogo será clicada nas casas da estratégia ativa; pressione a tecla de Parada de Emergência (Delete) para desligar na hora."
                                Foreground="#88FFFFFF"

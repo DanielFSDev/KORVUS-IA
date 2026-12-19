@@ -157,6 +157,10 @@ namespace Korvus.Controls
                 AutoIntervalSlider.Value = s.AutoBetClickIntervalMs;
                 AutoClicksSlider.Value = s.AutoBetClicksPerTarget;
                 AutoMaxSlider.Value = s.AutoBetMaxBetsPerSession;
+                StopWinSlider.Value = s.AutoBetStopWinUnits;
+                StopLossSlider.Value = s.AutoBetStopLossUnits;
+                MaxLossesSlider.Value = s.AutoBetMaxConsecutiveLosses;
+                ParoliProgressionCheckBox.IsChecked = s.AutoBetUseParoliProgression;
                 RequireForegroundCheckBox.IsChecked = s.AutoBetRequireForeground;
                 PauseOnMouseMoveCheckBox.IsChecked = s.AutoBetPauseOnMouseMove;
 
@@ -191,6 +195,15 @@ namespace Korvus.Controls
             AutoMaxLabel.Text = s.AutoBetMaxBetsPerSession == 0
                 ? "Limite giros: Ilim."
                 : $"Limite giros: {s.AutoBetMaxBetsPerSession}";
+            StopWinLabel.Text = s.AutoBetStopWinUnits == 0
+                ? "Stop-Win: Off"
+                : $"Stop-Win: +{s.AutoBetStopWinUnits} un.";
+            StopLossLabel.Text = s.AutoBetStopLossUnits == 0
+                ? "Stop-Loss: Off"
+                : $"Stop-Loss: -{s.AutoBetStopLossUnits} un.";
+            MaxLossesLabel.Text = s.AutoBetMaxConsecutiveLosses == 0
+                ? "Stop erros seg.: Off"
+                : $"Stop erros seg.: {s.AutoBetMaxConsecutiveLosses}";
         }
 
         private void OnCasinoStateUpdated(CasinoStateSnapshot snapshot)
@@ -235,6 +248,14 @@ namespace Korvus.Controls
             AutoBetStatusText.Text = snap.AutoBetsExecuted > 0
                 ? $"{snap.AutoBetStatus} • Total: {snap.AutoBetsExecuted}"
                 : snap.AutoBetStatus;
+
+            var rs = snap.RealBetStats;
+            double realHitPct = rs.BetsSettled > 0 ? (100.0 * rs.Hits / rs.BetsSettled) : 0.0;
+            string pendingTag = rs.HasPendingBet ? " (aposta ativa)" : "";
+            RealAutoBetScoreText.Text = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Placar Real: {rs.Hits}/{rs.BetsSettled} ({realHitPct:F1}%) • Saldo: {(rs.NetUnits >= 0 ? "+" : "")}{rs.NetUnits} un. • Erros seg.: {rs.ConsecutiveLosses} • Paroli: {rs.CurrentParoliMultiplier}x{pendingTag}");
+            RealAutoBetScoreText.Foreground = rs.NetUnits > 0 ? PositiveBrush : (rs.NetUnits < 0 ? NegativeBrush : Brushes.White);
 
             // Live previews
             if (snap.WindowPreview != null)
@@ -578,6 +599,10 @@ namespace Korvus.Controls
             int interval = (int)Math.Round(AutoIntervalSlider.Value);
             int clicks = (int)Math.Round(AutoClicksSlider.Value);
             int maxBets = (int)Math.Round(AutoMaxSlider.Value);
+            int stopWin = (int)Math.Round(StopWinSlider.Value);
+            int stopLoss = (int)Math.Round(StopLossSlider.Value);
+            int maxLosses = (int)Math.Round(MaxLossesSlider.Value);
+            bool useParoli = ParoliProgressionCheckBox.IsChecked == true;
             bool reqFg = RequireForegroundCheckBox.IsChecked == true;
             bool pauseMove = PauseOnMouseMoveCheckBox.IsChecked == true;
 
@@ -587,6 +612,10 @@ namespace Korvus.Controls
                 s.AutoBetClickIntervalMs = interval;
                 s.AutoBetClicksPerTarget = clicks;
                 s.AutoBetMaxBetsPerSession = maxBets;
+                s.AutoBetStopWinUnits = stopWin;
+                s.AutoBetStopLossUnits = stopLoss;
+                s.AutoBetMaxConsecutiveLosses = maxLosses;
+                s.AutoBetUseParoliProgression = useParoli;
                 s.AutoBetRequireForeground = reqFg;
                 s.AutoBetPauseOnMouseMove = pauseMove;
             });

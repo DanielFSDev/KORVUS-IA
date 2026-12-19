@@ -30,6 +30,7 @@ namespace Korvus.Casino
         public List<int> Rand12 { get; init; } = new();
         public List<int> Hot12 { get; init; } = new();
         public List<int> Cold12 { get; init; } = new();
+        public List<int> Neighbors9 { get; init; } = new();
         public List<int> Neighbors11 { get; init; } = new();
         public string? ReversalColor { get; init; }
         public int WindowSize { get; init; } = 50;
@@ -217,6 +218,7 @@ namespace Korvus.Casino
                     Rand12 = rand12,
                     Hot12 = new List<int> { 5, 10, 11, 14, 16, 17, 20, 23, 25, 29, 30, 36 },
                     Cold12 = new List<int> { 1, 2, 4, 6, 7, 8, 9, 12, 13, 15, 18, 21 },
+                    Neighbors9 = WheelNeighbors(0, 4).OrderBy(x => x).ToList(),
                     Neighbors11 = WheelNeighbors(0, 5).OrderBy(x => x).ToList(),
                     ReversalColor = null,
                     WindowSize = win
@@ -305,6 +307,7 @@ namespace Korvus.Casino
                 Rand12 = rand12,
                 Hot12 = hotSorted.Take(12).OrderBy(x => x).ToList(),
                 Cold12 = coldSorted.Take(12).OrderBy(x => x).ToList(),
+                Neighbors9 = WheelNeighbors(rows[^1].Number, 4).OrderBy(x => x).ToList(),
                 Neighbors11 = WheelNeighbors(rows[^1].Number, 5).OrderBy(x => x).ToList(),
                 ReversalColor = reversalColor,
                 WindowSize = win
@@ -349,6 +352,7 @@ namespace Korvus.Casino
                 "hot12" => p.Hot12.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToList(),
                 "cold12" => p.Cold12.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToList(),
                 "rand12" => p.Rand12.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToList(),
+                "vizinhos9" => p.Neighbors9.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToList(),
                 "vizinhos11" => p.Neighbors11.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToList(),
                 "numeros3" => p.Numbers3.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToList(),
                 "coluna" => p.Column is "1a" or "2a" or "3a" ? new List<string> { $"col_{p.Column}" } : new List<string>(),
@@ -376,6 +380,7 @@ namespace Korvus.Casino
                 "hot12" => p.Hot12.Count > 0 ? string.Join(", ", p.Hot12) : "—",
                 "cold12" => p.Cold12.Count > 0 ? string.Join(", ", p.Cold12) : "—",
                 "rand12" => p.Rand12.Count > 0 ? string.Join(", ", p.Rand12) : "—",
+                "vizinhos9" => p.Neighbors9.Count > 0 ? string.Join(", ", p.Neighbors9) : "—",
                 "vizinhos11" => p.Neighbors11.Count > 0 ? string.Join(", ", p.Neighbors11) : "—",
                 "numeros3" => p.Numbers3.Count > 0 ? string.Join(", ", p.Numbers3) : "—",
                 "coluna" => ColumnNumbers.TryGetValue(p.Column, out var nums) ? $"{p.Column} col: {string.Join(", ", nums)}" : "—",
@@ -392,6 +397,46 @@ namespace Korvus.Casino
             };
         }
 
+        /// <summary>
+        /// Evaluates net profit/loss in unit chips (1 chip = 1 unit per click) for a real table bet on the given targets.
+        /// </summary>
+        public static (bool Hit, int NetUnits, int RiskUnits) EvaluateRealTargetsBet(
+            IReadOnlyList<string> targets,
+            int clicksPerTarget,
+            RouletteSpinRow outcome)
+        {
+            if (targets.Count == 0 || clicksPerTarget <= 0)
+                return (false, 0, 0);
+
+            int risk = targets.Count * clicksPerTarget;
+            int totalReturn = 0;
+
+            foreach (string rawTarget in targets)
+            {
+                string t = rawTarget.Trim().ToLowerInvariant();
+                if (int.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num))
+                {
+                    if (outcome.Number == num)
+                        totalReturn += 36 * clicksPerTarget; // 35:1 + stake back
+                }
+                else if (t == "vermelho" && outcome.Color == "Vermelho") totalReturn += 2 * clicksPerTarget;
+                else if (t == "preto" && outcome.Color == "Preto") totalReturn += 2 * clicksPerTarget;
+                else if (t == "par" && outcome.Parity == "Par") totalReturn += 2 * clicksPerTarget;
+                else if (t == "impar" && outcome.Parity == "Impar") totalReturn += 2 * clicksPerTarget;
+                else if (t == "baixo" && outcome.Size == "Baixo") totalReturn += 2 * clicksPerTarget;
+                else if (t == "alto" && outcome.Size == "Alto") totalReturn += 2 * clicksPerTarget;
+                else if (t == "duzia_1a" && outcome.Dozen == "1a") totalReturn += 3 * clicksPerTarget;
+                else if (t == "duzia_2a" && outcome.Dozen == "2a") totalReturn += 3 * clicksPerTarget;
+                else if (t == "duzia_3a" && outcome.Dozen == "3a") totalReturn += 3 * clicksPerTarget;
+                else if (t == "col_1a" && outcome.Column == "1a") totalReturn += 3 * clicksPerTarget;
+                else if (t == "col_2a" && outcome.Column == "2a") totalReturn += 3 * clicksPerTarget;
+                else if (t == "col_3a" && outcome.Column == "3a") totalReturn += 3 * clicksPerTarget;
+            }
+
+            int net = totalReturn - risk;
+            return (net > 0, net, risk);
+        }
+
         public static StrategyRecommendation ResolveRecommendation(
             IReadOnlyDictionary<string, StrategyState> strategies,
             RoulettePrediction? prediction,
@@ -399,7 +444,8 @@ namespace Korvus.Casino
             int sessionSpins,
             int warmupSpins,
             bool requireProfit,
-            string rankingMode)
+            string rankingMode,
+            string? stickyLeaderKey = null)
         {
             if (strategies.Count == 0 || prediction == null)
                 return new StrategyRecommendation(string.Empty, "Aguardando", "—", Array.Empty<string>(), false);
@@ -464,15 +510,22 @@ namespace Korvus.Casino
                 pool = eligible.Count > 0 ? eligible : (active.Count > 0 ? active : strategies.Values.ToList());
             }
 
-            var best = pool
-                .OrderByDescending(s => GetRankingKey(s, rankingMode))
-                .First();
+            StrategyState chosen;
+            if (!string.IsNullOrWhiteSpace(stickyLeaderKey))
+            {
+                var sticky = pool.FirstOrDefault(s => string.Equals(s.Key, stickyLeaderKey, StringComparison.OrdinalIgnoreCase));
+                chosen = sticky ?? pool.OrderByDescending(s => GetRankingKey(s, rankingMode)).First();
+            }
+            else
+            {
+                chosen = pool.OrderByDescending(s => GetRankingKey(s, rankingMode)).First();
+            }
 
-            var bestTargets = GetTableTargets(best.Key, prediction);
+            var bestTargets = GetTableTargets(chosen.Key, prediction);
             return new StrategyRecommendation(
-                best.Key,
-                best.ShortName,
-                DescribeTargets(best.Key, prediction),
+                chosen.Key,
+                chosen.ShortName,
+                DescribeTargets(chosen.Key, prediction),
                 bestTargets,
                 bestTargets.Count > 0);
         }
@@ -501,6 +554,7 @@ namespace Korvus.Casino
             ("hot12", "12 Mais Quentes 35:1 (12k -> +24k)"),
             ("cold12", "12 Mais Atrasados 35:1 (12k -> +24k)"),
             ("arco", "12 Arco 11-14 35:1 (12k -> +24k)"),
+            ("vizinhos9", "Vizinhos Dinamicos 9n (9k -> +27k)"),
             ("vizinhos11", "Vizinhos Dinamicos 11n (11k -> +25k)"),
             ("paroli", "Paroli Cor (1k->2k->4k)"),
             ("dalembert", "D'Alembert Cor (1k +/-500)"),
@@ -575,6 +629,7 @@ namespace Korvus.Casino
             Apply("hot12", palpite.Hot12.Contains(num), palpite.Hot12.Contains(num) ? 24000 : -12000, 12000);
             Apply("cold12", palpite.Cold12.Contains(num), palpite.Cold12.Contains(num) ? 24000 : -12000, 12000);
             Apply("arco", RouletteCore.Arc1114.Contains(num), RouletteCore.Arc1114.Contains(num) ? 24000 : -12000, 12000);
+            Apply("vizinhos9", palpite.Neighbors9.Contains(num), palpite.Neighbors9.Contains(num) ? 27000 : -9000, 9000);
             Apply("vizinhos11", palpite.Neighbors11.Contains(num), palpite.Neighbors11.Contains(num) ? 25000 : -11000, 11000);
 
             bool corHit = row.Color == palpite.Color;

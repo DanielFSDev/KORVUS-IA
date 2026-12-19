@@ -6,6 +6,15 @@ using System.Windows.Media.Imaging;
 
 namespace Korvus.Casino
 {
+    public sealed record RealAutoBetStats(
+        int BetsSettled,
+        int Hits,
+        int NetUnits,
+        int ConsecutiveLosses,
+        int ParoliStep,
+        int CurrentParoliMultiplier,
+        bool HasPendingBet);
+
     public sealed record CasinoStateSnapshot(
         bool IsRunning,
         bool IsWindowConnected,
@@ -14,6 +23,7 @@ namespace Korvus.Casino
         bool AutoBetEnabled,
         string AutoBetStatus,
         int AutoBetsExecuted,
+        RealAutoBetStats RealBetStats,
         int TotalSpins,
         int SessionSpins,
         RouletteSpinRow? LastSpin,
@@ -28,6 +38,9 @@ namespace Korvus.Casino
     internal sealed class CasinoManager : IDisposable
     {
         private const double SpinCooldownSeconds = 22.0;
+        private const int LeaderHysteresisSpins = 3;
+
+        private sealed record PendingRealBet(IReadOnlyList<string> Targets, int ClicksPerTarget, string StrategyKey);
 
         private readonly object _stateLock = new();
         private readonly RouletteVisionEngine _nativeVision = new();
@@ -39,6 +52,19 @@ namespace Korvus.Casino
         private List<RouletteSpinRow> _rows;
         private RoulettePrediction _currentPrediction;
         private string _sessionId;
+
+        // Hysteresis state for Auto #1 leader stability
+        private string? _stickyLeaderKey;
+        private string? _challengerKey;
+        private int _challengerStreak;
+
+        // Real Auto-Bet tracking & Paroli progression
+        private PendingRealBet? _pendingRealBet;
+        private int _realBetsSettled;
+        private int _realHits;
+        private int _realNetUnits;
+        private int _realConsecutiveLosses;
+        private int _realParoliStep;
 
         private CancellationTokenSource? _loopCts;
         private CancellationTokenSource? _betCts;
@@ -268,9 +294,13 @@ namespace Korvus.Casino
         {
             lock (_stateLock)
             {
+                string prevRanking = _settings.RankingMode;
+                string prevPinned = _settings.PinnedStrategyKey;
                 mutator(_settings);
                 _settings.Normalize();
                 _settings.Save();
+                if (prevRanking != _settings.RankingMode || prevPinned != _settings.PinnedStrategyKey)
+                    ResetLeaderHysteresis();
                 if (regeneratePrediction)
                     _currentPrediction = RouletteCore.GeneratePrediction(_rows, _settings.MovingWindow);
             }
@@ -287,11 +317,13 @@ namespace Korvus.Casino
             {
                 _simulator.Reset();
                 _autoBet.ResetSessionCounter();
+                ResetLeaderHysteresis();
+                ResetRealBetStats();
                 _sessionId = $"ses_{DateTime.Now:yyyyMMdd_HHmmss}";
                 _currentPrediction = RouletteCore.GeneratePrediction(_rows, _settings.MovingWindow);
             }
 
-            LogManager.Log(LogManager.LogLevel.Info, "[Cassino] Sessão e banca simulada resetadas.", true, 2000);
+            LogManager.Log(LogManager.LogLevel.Info, "[Cassino] Sessão, placar real e banca simulada resetados.", true, 2000);
             EmitSnapshot(null, null);
         }
 
@@ -302,6 +334,8 @@ namespace Korvus.Casino
                 _rows.Clear();
                 _simulator.Reset();
                 _autoBet.ResetSessionCounter();
+                ResetLeaderHysteresis();
+                ResetRealBetStats();
                 _currentPrediction = RouletteCore.GeneratePrediction(_rows, _settings.MovingWindow);
                 try
                 {
@@ -313,6 +347,161 @@ namespace Korvus.Casino
 
             LogManager.Log(LogManager.LogLevel.Info, "[Cassino] Histórico de giros limpo.", true, 2000);
             EmitSnapshot(null, null);
+        }
+
+        private void ResetLeaderHysteresis()
+        {
+            _stickyLeaderKey = null;
+            _challengerKey = null;
+            _challengerStreak = 0;
+        }
+
+        private void ResetRealBetStats()
+        {
+            _pendingRealBet = null;
+            _realBetsSettled = 0;
+            _realHits = 0;
+            _realNetUnits = 0;
+            _realConsecutiveLosses = 0;
+            _realParoliStep = 0;
+        }
+
+        private int GetActiveParoliMultiplierLocked(string strategyKey)
+        {
+            bool useParoli = _settings.AutoBetUseParoliProgression ||
+                             string.Equals(strategyKey, "paroli", StringComparison.OrdinalIgnoreCase);
+            return useParoli ? (1 << Math.Clamp(_realParoliStep, 0, 2)) : 1;
+        }
+
+        private void UpdateStickyLeaderAfterSpinLocked()
+        {
+            if (!string.IsNullOrWhiteSpace(_settings.PinnedStrategyKey))
+            {
+                ResetLeaderHysteresis();
+                return;
+            }
+
+            var rawTop = RouletteCore.ResolveRecommendation(
+                _simulator.Strategies,
+                _currentPrediction,
+                string.Empty,
+                _simulator.SessionSpins,
+                _settings.WarmupSpins,
+                _settings.RequireProfit,
+                _settings.RankingMode,
+                stickyLeaderKey: null);
+
+            if (!rawTop.IsActionable || string.IsNullOrEmpty(rawTop.Key))
+            {
+                ResetLeaderHysteresis();
+                return;
+            }
+
+            if (string.IsNullOrEmpty(_stickyLeaderKey))
+            {
+                _stickyLeaderKey = rawTop.Key;
+                _challengerKey = null;
+                _challengerStreak = 0;
+                return;
+            }
+
+            // Check whether current sticky leader is still eligible under active filters
+            var stickyCheck = RouletteCore.ResolveRecommendation(
+                _simulator.Strategies,
+                _currentPrediction,
+                string.Empty,
+                _simulator.SessionSpins,
+                _settings.WarmupSpins,
+                _settings.RequireProfit,
+                _settings.RankingMode,
+                stickyLeaderKey: _stickyLeaderKey);
+
+            if (!stickyCheck.IsActionable || !string.Equals(stickyCheck.Key, _stickyLeaderKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _stickyLeaderKey = rawTop.Key;
+                _challengerKey = null;
+                _challengerStreak = 0;
+                return;
+            }
+
+            if (string.Equals(rawTop.Key, _stickyLeaderKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _challengerKey = null;
+                _challengerStreak = 0;
+                return;
+            }
+
+            // Different challenger leads: require LeaderHysteresisSpins consecutive spins before switching
+            if (string.Equals(_challengerKey, rawTop.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                _challengerStreak++;
+            }
+            else
+            {
+                _challengerKey = rawTop.Key;
+                _challengerStreak = 1;
+            }
+
+            if (_challengerStreak >= LeaderHysteresisSpins)
+            {
+                _stickyLeaderKey = rawTop.Key;
+                _challengerKey = null;
+                _challengerStreak = 0;
+            }
+        }
+
+        private string? SettlePendingRealBetAndCheckStopsLocked(RouletteSpinRow newRow)
+        {
+            if (_pendingRealBet == null)
+                return null;
+
+            var bet = _pendingRealBet;
+            _pendingRealBet = null;
+
+            var (hit, netUnits, _) = RouletteCore.EvaluateRealTargetsBet(bet.Targets, bet.ClicksPerTarget, newRow);
+            _realBetsSettled++;
+            _realNetUnits += netUnits;
+
+            if (hit)
+            {
+                _realHits++;
+                _realConsecutiveLosses = 0;
+                _realParoliStep = (_realParoliStep + 1) % 3;
+            }
+            else if (netUnits < 0)
+            {
+                _realConsecutiveLosses++;
+                _realParoliStep = 0;
+            }
+
+            if (_autoBetEnabled)
+            {
+                if (_settings.AutoBetStopWinUnits > 0 && _realNetUnits >= _settings.AutoBetStopWinUnits)
+                {
+                    _autoBetEnabled = false;
+                    string msg = $"Stop-Win atingido (+{_realNetUnits} un.) — Auto-Aposta pausado!";
+                    _autoBet.SetStatus(msg);
+                    return msg;
+                }
+
+                if (_settings.AutoBetStopLossUnits > 0 && _realNetUnits <= -_settings.AutoBetStopLossUnits)
+                {
+                    _autoBetEnabled = false;
+                    string msg = $"Stop-Loss atingido ({_realNetUnits} un.) — Auto-Aposta pausado!";
+                    _autoBet.SetStatus(msg);
+                    return msg;
+                }
+
+                if (_settings.AutoBetMaxConsecutiveLosses > 0 && _realConsecutiveLosses >= _settings.AutoBetMaxConsecutiveLosses)
+                {
+                    _autoBetEnabled = false;
+                    string msg = $"Stop: {_realConsecutiveLosses} erros seguidos — Auto-Aposta pausado!";
+                    _autoBet.SetStatus(msg);
+                    return msg;
+                }
+            }
+
+            return null;
         }
 
         public CasinoStateSnapshot GetSnapshot(BitmapSource? preview = null, BitmapSource? roi = null)
@@ -327,7 +516,8 @@ namespace Korvus.Casino
                     _simulator.SessionSpins,
                     _settings.WarmupSpins,
                     _settings.RequireProfit,
-                    _settings.RankingMode);
+                    _settings.RankingMode,
+                    _stickyLeaderKey);
 
                 var top6 = snapStrategies.Values
                     .OrderByDescending(s => RouletteCore.GetRankingKey(s, _settings.RankingMode))
@@ -338,6 +528,15 @@ namespace Korvus.Casino
                     ? _rows.Skip(_rows.Count - 18).Reverse().ToList()
                     : _rows.AsEnumerable().Reverse().ToList();
 
+                var realStats = new RealAutoBetStats(
+                    _realBetsSettled,
+                    _realHits,
+                    _realNetUnits,
+                    _realConsecutiveLosses,
+                    _realParoliStep,
+                    GetActiveParoliMultiplierLocked(rec.Key),
+                    _pendingRealBet != null);
+
                 return new CasinoStateSnapshot(
                     IsRunning: _isRunning,
                     IsWindowConnected: _isWindowConnected,
@@ -346,6 +545,7 @@ namespace Korvus.Casino
                     AutoBetEnabled: _autoBetEnabled,
                     AutoBetStatus: _autoBet.LastStatus,
                     AutoBetsExecuted: _autoBet.AutoBetsExecutedThisSession,
+                    RealBetStats: realStats,
                     TotalSpins: _rows.Count,
                     SessionSpins: _simulator.SessionSpins,
                     LastSpin: _rows.Count > 0 ? _rows[^1] : null,
@@ -481,10 +681,12 @@ namespace Korvus.Casino
                                         curSession,
                                         interval);
 
+                                    string? stopReason = SettlePendingRealBetAndCheckStopsLocked(newRow);
                                     _simulator.Settle(newRow, _currentPrediction);
                                     _rows.Add(newRow);
                                     RoulettePaperSimulator.AppendCsvRow(CasinoSettings.HistoryCsvPath, newRow);
                                     _currentPrediction = RouletteCore.GeneratePrediction(_rows, _settings.MovingWindow);
+                                    UpdateStickyLeaderAfterSpinLocked();
 
                                     betRec = RouletteCore.ResolveRecommendation(
                                         _simulator.Strategies,
@@ -493,9 +695,14 @@ namespace Korvus.Casino
                                         _simulator.SessionSpins,
                                         _settings.WarmupSpins,
                                         _settings.RequireProfit,
-                                        _settings.RankingMode);
+                                        _settings.RankingMode,
+                                        _stickyLeaderKey);
 
                                     triggerAutoBetNow = _autoBetEnabled && betRec.IsActionable;
+                                    if (!string.IsNullOrEmpty(stopReason))
+                                    {
+                                        LogManager.Log(LogManager.LogLevel.Warning, $"[Cassino] {stopReason}", true, 4000);
+                                    }
                                 }
                             }
                         }
@@ -513,7 +720,7 @@ namespace Korvus.Casino
                     var snapshot = GetSnapshot(previewBmp, roiBmp);
                     if (wantOverlay)
                     {
-                        UpdateOverlay(frame, snapshot.ActiveRecommendation, onnxDets);
+                        UpdateOverlay(frame, snapshot.ActiveRecommendation, onnxDets, snapshot.RealBetStats);
                     }
                     else
                     {
@@ -524,7 +731,7 @@ namespace Korvus.Casino
 
                     if (triggerAutoBetNow && betRec != null)
                     {
-                        LaunchAutoBet(frame, betRec.TableTargets);
+                        LaunchAutoBet(frame, betRec);
                     }
 
                     await Task.Delay(550, ct);
@@ -541,13 +748,14 @@ namespace Korvus.Casino
             }
         }
 
-        private void LaunchAutoBet(CapturedWindowFrame frame, IReadOnlyList<string> targets)
+        private void LaunchAutoBet(CapturedWindowFrame frame, StrategyRecommendation rec)
         {
             CancelPendingAutoBet();
             var betCts = new CancellationTokenSource();
             _betCts = betCts;
 
             CasinoSettings settingsCopy;
+            int paroliMult;
             lock (_stateLock)
             {
                 settingsCopy = new CasinoSettings
@@ -556,26 +764,39 @@ namespace Korvus.Casino
                     AutoBetClickIntervalMs = _settings.AutoBetClickIntervalMs,
                     AutoBetClicksPerTarget = _settings.AutoBetClicksPerTarget,
                     AutoBetMaxBetsPerSession = _settings.AutoBetMaxBetsPerSession,
+                    AutoBetStopWinUnits = _settings.AutoBetStopWinUnits,
+                    AutoBetStopLossUnits = _settings.AutoBetStopLossUnits,
+                    AutoBetMaxConsecutiveLosses = _settings.AutoBetMaxConsecutiveLosses,
+                    AutoBetUseParoliProgression = _settings.AutoBetUseParoliProgression,
                     AutoBetRequireForeground = _settings.AutoBetRequireForeground,
                     AutoBetPauseOnMouseMove = _settings.AutoBetPauseOnMouseMove
                 };
+                paroliMult = GetActiveParoliMultiplierLocked(rec.Key);
             }
+
+            var targetsCopy = rec.TableTargets.ToList();
+            string strategyKey = rec.Key;
 
             _ = Task.Run(async () =>
             {
-                var (_, aborted, _) = await _autoBet.ExecuteBetAsync(
+                var (placed, aborted, effClicks, _) = await _autoBet.ExecuteBetAsync(
                     frame.Hwnd,
                     frame.Left,
                     frame.Top,
                     frame.Width,
                     frame.Height,
-                    targets,
+                    targetsCopy,
                     settingsCopy,
+                    paroliMult,
                     betCts.Token);
 
-                if (aborted)
+                lock (_stateLock)
                 {
-                    lock (_stateLock)
+                    if (placed && effClicks > 0)
+                    {
+                        _pendingRealBet = new PendingRealBet(targetsCopy, effClicks, strategyKey);
+                    }
+                    if (aborted)
                     {
                         _autoBetEnabled = false;
                     }
@@ -595,7 +816,8 @@ namespace Korvus.Casino
         private void UpdateOverlay(
             CapturedWindowFrame frame,
             StrategyRecommendation rec,
-            List<CasinoOnnxDetection> onnxDets)
+            List<CasinoOnnxDetection> onnxDets,
+            RealAutoBetStats realStats)
         {
             var dispatcher = Application.Current?.Dispatcher;
             if (dispatcher == null) return;
@@ -623,7 +845,8 @@ namespace Korvus.Casino
                     frame.Height,
                     rec,
                     onnxDets,
-                    _autoBetEnabled);
+                    _autoBetEnabled,
+                    realStats);
             });
         }
 

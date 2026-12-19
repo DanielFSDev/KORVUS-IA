@@ -62,7 +62,8 @@ namespace Korvus.Visuality
             int pxHeight,
             StrategyRecommendation recommendation,
             IReadOnlyList<CasinoOnnxDetection> onnxDetections,
-            bool autoBetEnabled)
+            bool autoBetEnabled,
+            RealAutoBetStats? realStats = null)
         {
             if (pxWidth < 200 || pxHeight < 200)
             {
@@ -97,9 +98,20 @@ namespace Korvus.Visuality
             if (Math.Abs(Height - dipH) > 0.5) Height = dipH;
 
             AutoDot.Fill = autoBetEnabled ? AutoActiveDot : NormalDot;
-            BadgeTitle.Text = autoBetEnabled
-                ? $"KORVUS CASSINO • AUTO-APOSTA ATIVO"
-                : $"KORVUS CASSINO • {recommendation.Name}";
+            if (autoBetEnabled && realStats != null)
+            {
+                string mult = realStats.CurrentParoliMultiplier > 1 ? $" • {realStats.CurrentParoliMultiplier}x" : "";
+                string realTag = realStats.BetsSettled > 0
+                    ? $" • Real {realStats.Hits}/{realStats.BetsSettled} ({(realStats.NetUnits >= 0 ? "+" : "")}{realStats.NetUnits}u)"
+                    : "";
+                BadgeTitle.Text = $"KORVUS CASSINO • AUTO ON{mult}{realTag}";
+            }
+            else
+            {
+                BadgeTitle.Text = autoBetEnabled
+                    ? "KORVUS CASSINO • AUTO-APOSTA ATIVO"
+                    : $"KORVUS CASSINO • {recommendation.Name}";
+            }
             BadgeSubtitle.Text = recommendation.IsActionable
                 ? $"Alvos ({recommendation.TableTargets.Count}): {recommendation.TargetDescription}"
                 : recommendation.TargetDescription;
