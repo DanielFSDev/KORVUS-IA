@@ -75,6 +75,7 @@ namespace Korvus
         private DispatcherTimer? _robRunSessionTimer;
         private readonly RobRunSessionMonitor _robRunSessionMonitor = new();
         private RobRunSessionInfo? _lastRobRunSession;
+        private Korvus.Visuality.RobRunHudOverlay? _robRunHudOverlay;
 
         private static readonly string[] MenuNames = { "KorvusMenu", "CasinoMenu", "ModelMenu", "SettingsMenu", "AboutMenu" };
 
@@ -724,10 +725,48 @@ namespace Korvus
         private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
         private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
+        private static readonly SolidColorBrush BrushDotOnline = FreezeBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
+        private static readonly SolidColorBrush BrushDotMenu = FreezeBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+        private static readonly SolidColorBrush BrushDotOffline = FreezeBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
+        private static readonly SolidColorBrush BrushDotRepeated = FreezeBrush(Color.FromRgb(0xF9, 0x73, 0x16));
+        private static readonly SolidColorBrush BrushDotDisconnect = FreezeBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+
+        private static readonly SolidColorBrush BrushBarDefaultBg = FreezeBrush(Color.FromArgb(0xCC, 0x0A, 0x0B, 0x0F));
+        private static readonly SolidColorBrush BrushBarDefaultBorder = FreezeBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+        private static readonly SolidColorBrush BrushBarRepeatedBg = FreezeBrush(Color.FromArgb(0xD8, 0x26, 0x14, 0x08));
+        private static readonly SolidColorBrush BrushBarRepeatedBorder = FreezeBrush(Color.FromArgb(0x99, 0xF9, 0x73, 0x16));
+        private static readonly SolidColorBrush BrushBarDisconnectBg = FreezeBrush(Color.FromArgb(0xD8, 0x29, 0x0B, 0x0E));
+        private static readonly SolidColorBrush BrushBarDisconnectBorder = FreezeBrush(Color.FromArgb(0x99, 0xEF, 0x44, 0x44));
+        private static readonly SolidColorBrush BrushBarHighPingBg = FreezeBrush(Color.FromArgb(0xD4, 0x24, 0x1B, 0x07));
+        private static readonly SolidColorBrush BrushBarHighPingBorder = FreezeBrush(Color.FromArgb(0x88, 0xF5, 0x9E, 0x0B));
+
+        private static readonly SolidColorBrush BrushBadgeRepeatedBg = FreezeBrush(Color.FromArgb(0x3D, 0xF9, 0x73, 0x16));
+        private static readonly SolidColorBrush BrushBadgeRepeatedBorder = FreezeBrush(Color.FromArgb(0xBB, 0xF9, 0x73, 0x16));
+        private static readonly SolidColorBrush BrushBadgeRepeatedFg = FreezeBrush(Color.FromRgb(0xFF, 0xD6, 0xA5));
+        private static readonly SolidColorBrush BrushBadgeDisconnectBg = FreezeBrush(Color.FromArgb(0x3D, 0xEF, 0x44, 0x44));
+        private static readonly SolidColorBrush BrushBadgeDisconnectBorder = FreezeBrush(Color.FromArgb(0xBB, 0xEF, 0x44, 0x44));
+        private static readonly SolidColorBrush BrushBadgeDisconnectFg = FreezeBrush(Color.FromRgb(0xFE, 0xCA, 0xCA));
+        private static readonly SolidColorBrush BrushBadgeHighPingBg = FreezeBrush(Color.FromArgb(0x38, 0xF5, 0x9E, 0x0B));
+        private static readonly SolidColorBrush BrushBadgeHighPingBorder = FreezeBrush(Color.FromArgb(0xAA, 0xF5, 0x9E, 0x0B));
+        private static readonly SolidColorBrush BrushBadgeHighPingFg = FreezeBrush(Color.FromRgb(0xFD, 0xE6, 0x8A));
+        private static readonly SolidColorBrush BrushBadgePausedBg = FreezeBrush(Color.FromArgb(0x33, 0x38, 0xBD, 0xF8));
+        private static readonly SolidColorBrush BrushBadgePausedBorder = FreezeBrush(Color.FromArgb(0xAA, 0x38, 0xBD, 0xF8));
+        private static readonly SolidColorBrush BrushBadgePausedFg = FreezeBrush(Color.FromRgb(0xBA, 0xE6, 0xFD));
+        private static readonly SolidColorBrush BrushHudBtnOffBg = FreezeBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        private static readonly SolidColorBrush BrushHudBtnOffBorder = FreezeBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF));
+        private static readonly SolidColorBrush BrushHudBtnOffFg = FreezeBrush(Color.FromArgb(0xAA, 0xFF, 0xFF, 0xFF));
+
+        private static SolidColorBrush FreezeBrush(Color color)
+        {
+            var b = new SolidColorBrush(color);
+            b.Freeze();
+            return b;
+        }
+
         private void StartRobRunSessionMonitor()
         {
             UpdateRobRunSessionFooter();
-            _robRunSessionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _robRunSessionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _robRunSessionTimer.Tick += (_, _) =>
             {
                 if (!_isShuttingDown)
@@ -742,28 +781,323 @@ namespace Korvus
             {
                 var info = _robRunSessionMonitor.Poll();
                 _lastRobRunSession = info;
+                AIManager.ExternalAutoPause = info.ShouldAutoPauseAim;
 
                 if (RobRunSessionText != null)
                 {
                     RobRunSessionText.Text = info.DisplayText;
-                    RobRunSessionText.ToolTip = info.InRoom
-                        ? $"{info.CopyText}\nHost: {info.Host}"
-                        : info.DisplayText;
+                    RobRunSessionText.ToolTip = info.TooltipText;
                 }
+
+                bool loadingAlert = info.GameRunning && info.GameState == RobRunGameState.Loading;
+                bool disconnectAlert = info.GameRunning && info.HasDisconnectAlert && !info.InRoom && !loadingAlert;
+                bool menuPausedAlert = info.GameRunning && info.GameState == RobRunGameState.InMenu && !info.InRoom && !disconnectAlert;
+                bool repeatedAlert = info.GameRunning && info.InRoom && info.IsRepeatedRoom;
+                bool policeFullAlert = info.GameRunning && info.InRoom && info.PoliceSlotsFull;
+                bool highPingAlert = info.GameRunning && info.IsHighPing;
 
                 if (RobRunSessionDot != null)
                 {
-                    RobRunSessionDot.Fill = info.InRoom
-                        ? new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E))
-                        : (info.GameRunning
-                            ? new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B))
-                            : new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)));
+                    RobRunSessionDot.Fill = disconnectAlert
+                        ? BrushDotDisconnect
+                        : repeatedAlert
+                            ? BrushDotRepeated
+                            : (policeFullAlert || highPingAlert)
+                                ? BrushDotMenu
+                                : info.InRoom
+                                    ? BrushDotOnline
+                                    : (info.GameRunning ? BrushDotMenu : BrushDotOffline);
+                }
+
+                if (RobRunSessionBar != null)
+                {
+                    if (disconnectAlert)
+                    {
+                        RobRunSessionBar.Background = BrushBarDisconnectBg;
+                        RobRunSessionBar.BorderBrush = BrushBarDisconnectBorder;
+                    }
+                    else if (repeatedAlert)
+                    {
+                        RobRunSessionBar.Background = BrushBarRepeatedBg;
+                        RobRunSessionBar.BorderBrush = BrushBarRepeatedBorder;
+                    }
+                    else if (policeFullAlert || highPingAlert)
+                    {
+                        RobRunSessionBar.Background = BrushBarHighPingBg;
+                        RobRunSessionBar.BorderBrush = BrushBarHighPingBorder;
+                    }
+                    else
+                    {
+                        RobRunSessionBar.Background = BrushBarDefaultBg;
+                        RobRunSessionBar.BorderBrush = BrushBarDefaultBorder;
+                    }
+                }
+
+                if (RobRunAlertBadge != null && RobRunAlertBadgeText != null)
+                {
+                    string badgeText = info.AlertBadgeText;
+                    if (string.IsNullOrEmpty(badgeText))
+                    {
+                        RobRunAlertBadge.Visibility = Visibility.Collapsed;
+                    }
+                    else
+                    {
+                        RobRunAlertBadgeText.Text = badgeText;
+                        if (disconnectAlert)
+                        {
+                            RobRunAlertBadge.Background = BrushBadgeDisconnectBg;
+                            RobRunAlertBadge.BorderBrush = BrushBadgeDisconnectBorder;
+                            RobRunAlertBadgeText.Foreground = BrushBadgeDisconnectFg;
+                        }
+                        else if (loadingAlert || menuPausedAlert)
+                        {
+                            RobRunAlertBadge.Background = BrushBadgePausedBg;
+                            RobRunAlertBadge.BorderBrush = BrushBadgePausedBorder;
+                            RobRunAlertBadgeText.Foreground = BrushBadgePausedFg;
+                        }
+                        else if (repeatedAlert)
+                        {
+                            RobRunAlertBadge.Background = BrushBadgeRepeatedBg;
+                            RobRunAlertBadge.BorderBrush = BrushBadgeRepeatedBorder;
+                            RobRunAlertBadgeText.Foreground = BrushBadgeRepeatedFg;
+                        }
+                        else
+                        {
+                            RobRunAlertBadge.Background = BrushBadgeHighPingBg;
+                            RobRunAlertBadge.BorderBrush = BrushBadgeHighPingBorder;
+                            RobRunAlertBadgeText.Foreground = BrushBadgeHighPingFg;
+                        }
+                        RobRunAlertBadge.Visibility = Visibility.Visible;
+                    }
+                }
+
+                if (HistorySessionButton != null)
+                {
+                    int count = info.History.Count;
+                    HistorySessionButton.IsEnabled = count > 0;
+                    HistorySessionButton.Content = count > 0 ? $"Histórico ({count})" : "Histórico";
                 }
 
                 if (CopySessionButton != null)
                 {
                     CopySessionButton.IsEnabled = info.InRoom && !string.IsNullOrEmpty(info.RoomId);
                 }
+
+                SyncRobRunHudOverlay(info);
+            }
+            catch
+            {
+            }
+        }
+
+        private static (string Text, bool IsPaused) BuildHudAiStatus()
+        {
+            if (AIManager.ExternalAutoPause)
+                return ("Pausada (Menu/Load)", true);
+
+            var activeModes = new List<string>(5);
+            if (AimSettings.AimAssist) activeModes.Add("Mira");
+            if (AimSettings.SprayMode) activeModes.Add("Spray");
+            if (AimSettings.AutoTrigger) activeModes.Add("Trigger");
+            if (AimSettings.EnemyReticleCheck || AimSettings.IgnoreGreenAllyReticle)
+            {
+                string dot = AIManager.LastReticleState switch
+                {
+                    ReticleState.EnemyRed => "🔴",
+                    ReticleState.AllyGreen => "🟢",
+                    _ => "⚪"
+                };
+                activeModes.Add(dot);
+            }
+
+            if (activeModes.Count == 0)
+                return ("Inativa", false);
+
+            double ms = AIManager.LastInferenceMs;
+            string modeStr = string.Join("•", activeModes);
+            if (ms > 0.1 && Dictionary.lastLoadedModel != "N/A")
+                return (string.Create(CultureInfo.InvariantCulture, $"{modeStr} • {ms:F0}ms"), false);
+
+            return (modeStr, false);
+        }
+
+        private static bool IsRobRunHudEnabled() =>
+            !Dictionary.toggleState.TryGetValue("ROB RUN HUD Overlay", out var val) || val == true;
+
+        private void SyncRobRunHudOverlay(RobRunSessionInfo info)
+        {
+            bool enabled = IsRobRunHudEnabled();
+            bool moveMode = _robRunHudOverlay?.IsMoveMode == true;
+
+            if (HudOverlaySessionButton != null)
+            {
+                HudOverlaySessionButton.Content = enabled ? "HUD ●" : "HUD";
+                HudOverlaySessionButton.Background = enabled ? BrushBadgePausedBg : BrushHudBtnOffBg;
+                HudOverlaySessionButton.BorderBrush = enabled ? BrushBadgePausedBorder : BrushHudBtnOffBorder;
+                HudOverlaySessionButton.Foreground = enabled ? BrushBadgePausedFg : BrushHudBtnOffFg;
+            }
+
+            if (MoveHudSessionButton != null)
+            {
+                MoveHudSessionButton.IsEnabled = enabled;
+                MoveHudSessionButton.Background = moveMode ? BrushBadgePausedBg : BrushHudBtnOffBg;
+                MoveHudSessionButton.BorderBrush = moveMode ? BrushBadgePausedBorder : BrushHudBtnOffBorder;
+                MoveHudSessionButton.Foreground = moveMode ? BrushBadgePausedFg : BrushHudBtnOffFg;
+            }
+
+            if (!enabled)
+            {
+                if (_robRunHudOverlay != null)
+                {
+                    if (_robRunHudOverlay.IsMoveMode)
+                        _robRunHudOverlay.SetMoveMode(false);
+                    if (_robRunHudOverlay.IsVisible)
+                        _robRunHudOverlay.Hide();
+                }
+                return;
+            }
+
+            if (_robRunHudOverlay == null)
+            {
+                _robRunHudOverlay = new Korvus.Visuality.RobRunHudOverlay();
+                _robRunHudOverlay.MoveModeChanged += _ => Dispatcher.BeginInvoke(UpdateRobRunSessionFooter);
+            }
+
+            if (!_robRunHudOverlay.IsVisible)
+            {
+                _robRunHudOverlay.Show();
+            }
+
+            var (aiText, aiPaused) = BuildHudAiStatus();
+            _robRunHudOverlay.UpdateHud(info, aiText, aiPaused);
+        }
+
+        private void HudOverlaySessionButton_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (_robRunHudOverlay?.IsMoveMode == true)
+                {
+                    _robRunHudOverlay.SetMoveMode(false);
+                    UpdateRobRunSessionFooter();
+                    return;
+                }
+
+                bool next = !IsRobRunHudEnabled();
+                Dictionary.toggleState["ROB RUN HUD Overlay"] = next;
+                RequestAutoSave();
+                UpdateRobRunSessionFooter();
+            }
+            catch
+            {
+            }
+        }
+
+        private void HudOverlaySessionButton_RightClick(object sender, MouseButtonEventArgs e)
+        {
+            try
+            {
+                _robRunHudOverlay?.ResetPositionAndOpacity();
+                _robRunHudOverlay?.ShowFlashNotice("Posição/opacidade resetadas", 2.0);
+                e.Handled = true;
+            }
+            catch
+            {
+            }
+        }
+
+        private void MoveHudSessionButton_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (!IsRobRunHudEnabled())
+                {
+                    Dictionary.toggleState["ROB RUN HUD Overlay"] = true;
+                    UpdateRobRunSessionFooter();
+                }
+
+                if (_robRunHudOverlay != null)
+                {
+                    bool next = !_robRunHudOverlay.IsMoveMode;
+                    _robRunHudOverlay.SetMoveMode(next);
+                    UpdateRobRunSessionFooter();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void HistorySessionButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_lastRobRunSession == null || _lastRobRunSession.History.Count == 0 || HistorySessionButton == null)
+                return;
+
+            try
+            {
+                var menu = new ContextMenu
+                {
+                    Background = FreezeBrush(Color.FromRgb(0x14, 0x16, 0x1D)),
+                    BorderBrush = FreezeBrush(Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF)),
+                    Foreground = FreezeBrush(Color.FromRgb(0xEE, 0xEE, 0xEE)),
+                    PlacementTarget = HistorySessionButton,
+                    Placement = System.Windows.Controls.Primitives.PlacementMode.Top
+                };
+
+                DateTime now = DateTime.Now;
+                var seenRoomIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var repeatedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in _lastRobRunSession.History)
+                {
+                    if (!seenRoomIds.Add(entry.RoomId))
+                        repeatedIds.Add(entry.RoomId);
+                }
+
+                int limit = Math.Min(_lastRobRunSession.History.Count, 12);
+                for (int i = 0; i < limit; i++)
+                {
+                    var entry = _lastRobRunSession.History[i];
+                    string prefix = repeatedIds.Contains(entry.RoomId) ? "↻ " : "";
+                    var item = new MenuItem
+                    {
+                        Header = prefix + entry.FormatSummary(now),
+                        Foreground = entry.EndedByDisconnect
+                            ? BrushBadgeDisconnectFg
+                            : repeatedIds.Contains(entry.RoomId)
+                                ? BrushBadgeRepeatedFg
+                                : FreezeBrush(Color.FromRgb(0xEE, 0xEE, 0xEE)),
+                        Background = FreezeBrush(Color.FromRgb(0x14, 0x16, 0x1D)),
+                        ToolTip = "Clique para copiar os dados desta sala"
+                    };
+                    item.Click += (_, _) =>
+                    {
+                        try
+                        {
+                            Clipboard.SetText(entry.CopyText);
+                            LogManager.Log(LogManager.LogLevel.Info, $"Sala do histórico copiada: {entry.RoomId}", true, 2200);
+                        }
+                        catch
+                        {
+                        }
+                    };
+                    menu.Items.Add(item);
+                }
+
+                menu.Items.Add(new Separator());
+                var clearItem = new MenuItem
+                {
+                    Header = "Limpar histórico de salas",
+                    Foreground = BrushBadgeDisconnectFg,
+                    Background = FreezeBrush(Color.FromRgb(0x14, 0x16, 0x1D))
+                };
+                clearItem.Click += (_, _) =>
+                {
+                    _robRunSessionMonitor.ClearHistory();
+                    UpdateRobRunSessionFooter();
+                };
+                menu.Items.Add(clearItem);
+
+                menu.IsOpen = true;
             }
             catch
             {
@@ -791,8 +1125,11 @@ namespace Korvus
                 return;
 
             _isShuttingDown = true;
+            AIManager.ExternalAutoPause = false;
             _autoSaveTimer?.Stop();
             _robRunSessionTimer?.Stop();
+            try { _robRunHudOverlay?.Close(); } catch { }
+            _robRunHudOverlay = null;
 
             if (_fileManager?.IsValueCreated == true)
             {

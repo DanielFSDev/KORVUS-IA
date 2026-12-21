@@ -25,8 +25,12 @@ namespace AILogic
         private ID3D11Device? _dxDevice;
         private IDXGIOutputDuplication? _deskDuplication;
         private ID3D11Texture2D? _stagingTex;
+        private ID3D11Texture2D? _wideStagingTex;
+        private Rectangle _preparedWideBox;
+        private bool _hasPreparedDxgiWideFrame;
 
         private Bitmap? _saveBitmap;
+        private Bitmap? _wideCaptureBitmap;
 
         private static readonly Stopwatch _clock = Stopwatch.StartNew();
         private const double FrameCacheTimeoutMs = 15.0;
@@ -262,9 +266,10 @@ namespace AILogic
 
         #region Capture -> float (single stage)
 
-        public bool CaptureToFloat(Rectangle detectionBox, float[] result, int imageSize, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving)
+        public bool CaptureToFloat(Rectangle detectionBox, float[] result, int imageSize, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving, Rectangle? prepareWideBox = null)
         {
             bitmapForSaving = null;
+            _hasPreparedDxgiWideFrame = false;
             string selectedMethod = AimSettings.ScreenCaptureMethod;
 
             if (_directXFailedPermanently && selectedMethod == "DirectX")
@@ -287,12 +292,12 @@ namespace AILogic
             }
 
             if (selectedMethod == "DirectX" && !_directXFailedPermanently)
-                return DirectXToFloat(detectionBox, result, imageSize, allowStaleCache, needBitmap, out bitmapForSaving);
+                return DirectXToFloat(detectionBox, result, imageSize, allowStaleCache, needBitmap, out bitmapForSaving, prepareWideBox);
 
             return GdiToFloat(detectionBox, result, imageSize, needBitmap, out bitmapForSaving);
         }
 
-        private unsafe bool DirectXToFloat(Rectangle detectionBox, float[] result, int imageSize, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving)
+        private unsafe bool DirectXToFloat(Rectangle detectionBox, float[] result, int imageSize, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving, Rectangle? prepareWideBox = null)
         {
             bitmapForSaving = null;
             int w = detectionBox.Width;
@@ -340,13 +345,14 @@ namespace AILogic
                     });
                 }
 
-                int timeout = _consecutiveFailures > 0 ? 5 : 1;
+                int timeout = _consecutiveFailures > 0 ? 5 : 8;
                 var result3 = _deskDuplication!.AcquireNextFrame((uint)timeout, out var frameInfo, out desktopResource);
 
                 if (result3 == Vortice.DXGI.ResultCode.WaitTimeout)
                 {
-
                     _consecutiveFailures = 0;
+                    if (!allowStaleCache)
+                        return false;
                     return ConvertCachedFrameToFloat(detectionBox, result, allowStaleCache, needBitmap, out bitmapForSaving);
                 }
                 else if (result3 == Vortice.DXGI.ResultCode.DeviceRemoved || result3 == Vortice.DXGI.ResultCode.AccessLost)
@@ -388,6 +394,47 @@ namespace AILogic
                     _dxDevice.ImmediateContext.CopySubresourceRegion(
                            _stagingTex, 0, 0, 0, 0,
                            screenTexture, 0, box);
+
+                    // Pure GPU-side copy of the wide close-range crop (zero CPU map unless fallback triggers).
+                    if (prepareWideBox.HasValue)
+                    {
+                        Rectangle wb = prepareWideBox.Value;
+                        int wLeft = wb.Left - DisplayManager.ScreenLeft;
+                        int wTop = wb.Top - DisplayManager.ScreenTop;
+                        int wRight = wLeft + wb.Width;
+                        int wBottom = wTop + wb.Height;
+
+                        if (wb.Width > 0 && wb.Height > 0 &&
+                            wLeft >= 0 && wTop >= 0 &&
+                            wRight <= DisplayManager.ScreenWidth && wBottom <= DisplayManager.ScreenHeight)
+                        {
+                            if (_wideStagingTex == null ||
+                                _wideStagingTex.Description.Width != wb.Width ||
+                                _wideStagingTex.Description.Height != wb.Height)
+                            {
+                                _wideStagingTex?.Dispose();
+                                _wideStagingTex = _dxDevice.CreateTexture2D(new Texture2DDescription
+                                {
+                                    Width = (uint)wb.Width,
+                                    Height = (uint)wb.Height,
+                                    MipLevels = 1,
+                                    ArraySize = 1,
+                                    Format = Format.B8G8R8A8_UNorm,
+                                    SampleDescription = new(1, 0),
+                                    Usage = ResourceUsage.Staging,
+                                    CPUAccessFlags = CpuAccessFlags.Read,
+                                    BindFlags = BindFlags.None
+                                });
+                            }
+
+                            var wideGpuBox = new Box(wLeft, wTop, 0, wRight, wBottom, 1);
+                            _dxDevice.ImmediateContext.CopySubresourceRegion(
+                                _wideStagingTex, 0, 0, 0, 0,
+                                screenTexture, 0, wideGpuBox);
+                            _preparedWideBox = wb;
+                            _hasPreparedDxgiWideFrame = true;
+                        }
+                    }
 
                     var map = _dxDevice.ImmediateContext.Map(_stagingTex, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
                     try
@@ -504,9 +551,160 @@ namespace AILogic
                 return bmp;
             return null;
         }
+
+        /// <summary>
+        /// Reads the wider close-range region (e.g. 480x480) and bilinear-downsamples it directly
+        /// into the model's CHW float tensor (e.g. 320x320). Uses the same-frame DXGI staging texture
+        /// when prepared (zero GDI overhead), falling back to GDI+ only when DXGI is unavailable.
+        /// </summary>
+        public unsafe bool CaptureScaledRegionToFloat(Rectangle wideBox, float[] result, int targetImageSize)
+        {
+            if (targetImageSize <= 0 || wideBox.Width <= 0 || wideBox.Height <= 0 ||
+                result.Length < 3 * targetImageSize * targetImageSize)
+            {
+                return false;
+            }
+
+            if (_hasPreparedDxgiWideFrame &&
+                _wideStagingTex != null &&
+                _dxDevice?.ImmediateContext != null &&
+                _preparedWideBox.Equals(wideBox))
+            {
+                try
+                {
+                    var map = _dxDevice.ImmediateContext.Map(_wideStagingTex, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+                    try
+                    {
+                        DownsampleBgraToFloatInPlace(
+                            (byte*)map.DataPointer,
+                            (int)map.RowPitch,
+                            wideBox.Width,
+                            wideBox.Height,
+                            result,
+                            targetImageSize);
+                    }
+                    finally
+                    {
+                        _dxDevice.ImmediateContext.Unmap(_wideStagingTex, 0);
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LogManager.Log(LogLevel.Warning, $"DXGI wide-crop read failed, falling back to GDI: {ex.Message}");
+                }
+            }
+
+            int srcW = wideBox.Width;
+            int srcH = wideBox.Height;
+
+            if (_wideCaptureBitmap == null || _wideCaptureBitmap.Width != srcW || _wideCaptureBitmap.Height != srcH)
+            {
+                _wideCaptureBitmap?.Dispose();
+                _wideCaptureBitmap = new Bitmap(srcW, srcH, PixelFormat.Format32bppArgb);
+            }
+
+            try
+            {
+                using (var g = Graphics.FromImage(_wideCaptureBitmap))
+                {
+                    g.CopyFromScreen(wideBox.Left, wideBox.Top, 0, 0, wideBox.Size, CopyPixelOperation.SourceCopy);
+                }
+
+                var bd = _wideCaptureBitmap.LockBits(
+                    new Rectangle(0, 0, srcW, srcH),
+                    ImageLockMode.ReadOnly,
+                    _wideCaptureBitmap.PixelFormat);
+                try
+                {
+                    DownsampleBgraToFloatInPlace((byte*)bd.Scan0, bd.Stride, srcW, srcH, result, targetImageSize);
+                }
+                finally
+                {
+                    _wideCaptureBitmap.UnlockBits(bd);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogManager.Log(LogLevel.Warning, $"Wide-crop capture failed: {ex.Message}");
+                return false;
+            }
+        }
         #endregion
 
         #region Conversion + caching
+        private static unsafe void DownsampleBgraToFloatInPlace(
+            byte* src,
+            int srcStride,
+            int srcW,
+            int srcH,
+            float[] result,
+            int dstSize)
+        {
+            int plane = dstSize * dstSize;
+            float scaleX = (float)srcW / dstSize;
+            float scaleY = (float)srcH / dstSize;
+            int maxX = srcW - 1;
+            int maxY = srcH - 1;
+
+            Span<int> x0s = dstSize <= 640 ? stackalloc int[dstSize] : new int[dstSize];
+            Span<int> x1s = dstSize <= 640 ? stackalloc int[dstSize] : new int[dstSize];
+            Span<float> wxs = dstSize <= 640 ? stackalloc float[dstSize] : new float[dstSize];
+
+            for (int x = 0; x < dstSize; x++)
+            {
+                float fx = Math.Clamp(((x + 0.5f) * scaleX) - 0.5f, 0f, maxX);
+                int x0 = (int)fx;
+                x0s[x] = x0 * 4;
+                x1s[x] = Math.Min(x0 + 1, maxX) * 4;
+                wxs[x] = fx - x0;
+            }
+
+            fixed (float* dest = result)
+            {
+                float* rPtr = dest;
+                float* gPtr = dest + plane;
+                float* bPtr = dest + plane * 2;
+
+                for (int y = 0; y < dstSize; y++)
+                {
+                    float fy = Math.Clamp(((y + 0.5f) * scaleY) - 0.5f, 0f, maxY);
+                    int y0 = (int)fy;
+                    int y1 = Math.Min(y0 + 1, maxY);
+                    float wy = fy - y0;
+                    float iwy = 1f - wy;
+
+                    byte* row0 = src + (long)y0 * srcStride;
+                    byte* row1 = src + (long)y1 * srcStride;
+                    int rowStart = y * dstSize;
+
+                    for (int x = 0; x < dstSize; x++)
+                    {
+                        int ox0 = x0s[x];
+                        int ox1 = x1s[x];
+                        float wx = wxs[x];
+                        float iwx = 1f - wx;
+
+                        float w00 = iwx * iwy;
+                        float w10 = wx * iwy;
+                        float w01 = iwx * wy;
+                        float w11 = wx * wy;
+
+                        byte* p00 = row0 + ox0;
+                        byte* p10 = row0 + ox1;
+                        byte* p01 = row1 + ox0;
+                        byte* p11 = row1 + ox1;
+
+                        int idx = rowStart + x;
+                        bPtr[idx] = (_byteToFloatLut[p00[0]] * w00) + (_byteToFloatLut[p10[0]] * w10) + (_byteToFloatLut[p01[0]] * w01) + (_byteToFloatLut[p11[0]] * w11);
+                        gPtr[idx] = (_byteToFloatLut[p00[1]] * w00) + (_byteToFloatLut[p10[1]] * w10) + (_byteToFloatLut[p01[1]] * w01) + (_byteToFloatLut[p11[1]] * w11);
+                        rPtr[idx] = (_byteToFloatLut[p00[2]] * w00) + (_byteToFloatLut[p10[2]] * w10) + (_byteToFloatLut[p01[2]] * w01) + (_byteToFloatLut[p11[2]] * w11);
+                    }
+                }
+            }
+        }
         private static float[] CreateByteToFloatLut()
         {
             var lut = new float[256];
@@ -517,10 +715,6 @@ namespace AILogic
         private static unsafe void ConvertBgraToFloatArrayInPlace(byte* src, int srcStride, float[] result, int w, int h, int imageSize)
         {
             int plane = imageSize * imageSize;
-            bool thirdPerson = AimSettings.ThirdPersonSupport;
-            int maskW = thirdPerson ? w / 2 : 0;
-            int maskH = thirdPerson ? h / 2 : 0;
-            int maskStartY = h - maskH;
 
             fixed (float* dest = result)
             {
@@ -532,24 +726,6 @@ namespace AILogic
                 {
                     byte* row = src + (long)y * srcStride;
                     int rowStart = y * w;
-
-                    if (thirdPerson && y >= maskStartY)
-                    {
-                        for (int x = 0; x < maskW; x++)
-                        {
-                            int idx = rowStart + x;
-                            bPtr[idx] = 0f; gPtr[idx] = 0f; rPtr[idx] = 0f;
-                        }
-                        for (int x = maskW; x < w; x++)
-                        {
-                            int idx = rowStart + x;
-                            byte* p = row + x * 4;
-                            bPtr[idx] = _byteToFloatLut[p[0]];
-                            gPtr[idx] = _byteToFloatLut[p[1]];
-                            rPtr[idx] = _byteToFloatLut[p[2]];
-                        }
-                        continue;
-                    }
 
                     int xi = 0;
                     for (int lim = w - 3; xi < lim; xi += 4)
@@ -647,11 +823,14 @@ namespace AILogic
 
                     _deskDuplication?.Dispose();
                     _stagingTex?.Dispose();
+                    _wideStagingTex?.Dispose();
                     _dxDevice?.Dispose();
                     _cachedFrame?.Dispose();
 
                     _deskDuplication = null;
                     _stagingTex = null;
+                    _wideStagingTex = null;
+                    _hasPreparedDxgiWideFrame = false;
                     _dxDevice = null;
                     _cachedFrame = null;
                 }
@@ -668,6 +847,7 @@ namespace AILogic
             DisposeDxgiResources();
             screenCaptureBitmap?.Dispose();
             _saveBitmap?.Dispose();
+            _wideCaptureBitmap?.Dispose();
         }
         #endregion
     }

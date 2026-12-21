@@ -14,35 +14,38 @@ namespace Korvus.AILogic
             public long LastSeenTicks;
         }
 
-        private const double MaxTrackAgeMs = 220.0;
-        private const float HighConfidenceInstantPass = 0.82f;
+        private const double MaxTrackAgeMs = 300.0;
+        private const float HighConfidenceInstantPass = 0.80f;
         private static readonly double TicksPerMs = Stopwatch.Frequency / 1000.0;
 
         private readonly List<TrackedCandidate> _tracks = new(24);
+        private readonly Stack<TrackedCandidate> _trackPool = new(24);
+        private readonly List<Prediction> _reusableConfirmed = new(24);
+        private readonly HashSet<int> _reusableMatchedIndices = new();
 
         public List<Prediction> Filter(IReadOnlyList<Prediction> predictions, int minHitsRequired)
         {
             long now = Stopwatch.GetTimestamp();
             PruneStaleTracks(now);
 
+            _reusableConfirmed.Clear();
             if (predictions.Count == 0)
-            {
-                return new List<Prediction>(0);
-            }
+                return _reusableConfirmed;
 
             if (minHitsRequired <= 1)
             {
                 UpdateTracksWithoutFiltering(predictions, now);
-                return new List<Prediction>(predictions);
+                for (int i = 0; i < predictions.Count; i++)
+                    _reusableConfirmed.Add(predictions[i]);
+                return _reusableConfirmed;
             }
 
-            var confirmed = new List<Prediction>(predictions.Count);
-            var matchedTrackIndices = new HashSet<int>();
+            _reusableMatchedIndices.Clear();
 
             for (int i = 0; i < predictions.Count; i++)
             {
                 Prediction p = predictions[i];
-                int bestTrackIdx = FindMatchingTrack(p, matchedTrackIndices);
+                int bestTrackIdx = FindMatchingTrack(p, _reusableMatchedIndices);
 
                 int hits;
                 if (bestTrackIdx >= 0)
@@ -53,51 +56,50 @@ namespace Korvus.AILogic
                     track.CenterY = p.ScreenCenterY;
                     track.Hits = Math.Min(track.Hits + 1, 10);
                     track.LastSeenTicks = now;
-                    matchedTrackIndices.Add(bestTrackIdx);
+                    _reusableMatchedIndices.Add(bestTrackIdx);
                     hits = track.Hits;
                 }
                 else
                 {
-                    _tracks.Add(new TrackedCandidate
-                    {
-                        Rect = p.Rectangle,
-                        CenterX = p.ScreenCenterX,
-                        CenterY = p.ScreenCenterY,
-                        Hits = 1,
-                        LastSeenTicks = now
-                    });
-                    matchedTrackIndices.Add(_tracks.Count - 1);
+                    var fresh = RentCandidate(p, hits: 1, now);
+                    _tracks.Add(fresh);
+                    _reusableMatchedIndices.Add(_tracks.Count - 1);
                     hits = 1;
                 }
 
                 if (hits >= minHitsRequired || p.Confidence >= HighConfidenceInstantPass)
                 {
-                    confirmed.Add(p);
+                    _reusableConfirmed.Add(p);
                 }
             }
 
-            return confirmed;
+            return _reusableConfirmed;
         }
 
         public void Reset()
         {
+            for (int i = 0; i < _tracks.Count; i++)
+                _trackPool.Push(_tracks[i]);
             _tracks.Clear();
+        }
+
+        private TrackedCandidate RentCandidate(Prediction p, int hits, long now)
+        {
+            var c = _trackPool.Count > 0 ? _trackPool.Pop() : new TrackedCandidate();
+            c.Rect = p.Rectangle;
+            c.CenterX = p.ScreenCenterX;
+            c.CenterY = p.ScreenCenterY;
+            c.Hits = hits;
+            c.LastSeenTicks = now;
+            return c;
         }
 
         private void UpdateTracksWithoutFiltering(IReadOnlyList<Prediction> predictions, long now)
         {
-            _tracks.Clear();
+            Reset();
             for (int i = 0; i < predictions.Count; i++)
             {
-                Prediction p = predictions[i];
-                _tracks.Add(new TrackedCandidate
-                {
-                    Rect = p.Rectangle,
-                    CenterX = p.ScreenCenterX,
-                    CenterY = p.ScreenCenterY,
-                    Hits = 2,
-                    LastSeenTicks = now
-                });
+                _tracks.Add(RentCandidate(predictions[i], hits: 2, now));
             }
         }
 
@@ -108,6 +110,7 @@ namespace Korvus.AILogic
                 double ageMs = (now - _tracks[i].LastSeenTicks) / TicksPerMs;
                 if (ageMs > MaxTrackAgeMs)
                 {
+                    _trackPool.Push(_tracks[i]);
                     _tracks.RemoveAt(i);
                 }
             }
@@ -116,7 +119,7 @@ namespace Korvus.AILogic
         private int FindMatchingTrack(Prediction p, HashSet<int> usedIndices)
         {
             float boxSize = MathF.Sqrt(MathF.Max(1f, p.Rectangle.Width * p.Rectangle.Height));
-            float maxDist = MathF.Max(42f, boxSize * 0.9f);
+            float maxDist = MathF.Max(85f, boxSize * 1.4f);
             float maxDistSq = maxDist * maxDist;
 
             int bestIndex = -1;

@@ -72,7 +72,12 @@ namespace Korvus.Class
         public static bool AutoTrigger => GetToggle("Auto Trigger");
         public static bool ConstantAiTracking => GetToggle("Constant AI Tracking");
         public static bool SprayMode => GetToggle("Spray Mode");
+        public static bool ThreatTargetPriority => GetToggleOrDefault("Threat-Based Target Priority", true);
+        public static bool CloseRangeWideCrop => GetToggleOrDefault("Close-Range Wide Crop", true);
         public static bool CursorCheck => GetToggle("Cursor Check");
+        public static bool EnemyReticleCheck => GetToggleOrDefault("Enemy Reticle Check", true);
+        public static bool IgnoreGreenAllyReticle => GetToggleOrDefault("Ignore Green Ally Reticle", true);
+        public static bool RedReticleOnlyAim => GetToggleOrDefault("Red Reticle Only Aim", false);
         public static bool AimAssist => GetToggle("Aim Assist");
         public static bool ShowDetectedPlayer => GetToggle("Show Detected Player");
         public static bool ShowFov => GetToggle("FOV");
@@ -169,6 +174,11 @@ namespace Korvus.Class
 
         public static bool GetToggle(string key) =>
             Convert.ToBoolean((object)Dictionary.toggleState[key], CultureInfo.InvariantCulture);
+
+        public static bool GetToggleOrDefault(string key, bool defaultValue) =>
+            Dictionary.toggleState.TryGetValue(key, out dynamic? val) && val is not null
+                ? Convert.ToBoolean((object)val, CultureInfo.InvariantCulture)
+                : defaultValue;
 
         public static string GetDropdown(string key)
         {

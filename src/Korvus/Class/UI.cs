@@ -39,6 +39,8 @@ namespace Class
         public ASlider? S_XOffset { get; set; }
         public AToggle? T_YAxisPercentageAdjustment { get; set; }
         public AToggle? T_SmartTargetFilter { get; set; }
+        public AToggle? T_ThreatTargetPriority { get; set; }
+        public AToggle? T_CloseRangeWideCrop { get; set; }
         public AToggle? T_Masking { get; set; }
         public ASlider? S_EMASmoothing { get; set; }
         public ASlider? S_KalmanLeadTime { get; set; }
@@ -50,6 +52,9 @@ namespace Class
         public AToggle? T_AutoTrigger { get; set; }
         public AToggle? T_SprayMode { get; set; }
         public AToggle? T_CursorCheck { get; set; }
+        public AToggle? T_EnemyReticleCheck { get; set; }
+        public AToggle? T_IgnoreGreenAllyReticle { get; set; }
+        public AToggle? T_RedReticleOnlyAim { get; set; }
 
         public ASlider? S_AutoTriggerDelay { get; set; }
         public ASlider? S_SprayClickDelay { get; set; }

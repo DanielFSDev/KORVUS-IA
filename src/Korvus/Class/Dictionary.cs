@@ -43,7 +43,10 @@ namespace Korvus.Class
             { "AI Confidence Font Size", 13 },
             { "Corner Radius", 2 },
             { "Border Thickness", 1.5 },
-            { "Opacity", 0.9 }
+            { "Opacity", 0.9 },
+            { "RobRunHudX", -1.0 },
+            { "RobRunHudY", 148.0 },
+            { "RobRunHudOpacity", 0.45 }
         };
 
         public static Dictionary<string, dynamic> toggleState = new()
@@ -62,7 +65,12 @@ namespace Korvus.Class
             { "Smart Target Filter", true },
             { "Show Detected Player", false },
             { "Cursor Check", false },
+            { "Enemy Reticle Check", true },
+            { "Ignore Green Ally Reticle", true },
+            { "Red Reticle Only Aim", false },
             { "Spray Mode", false },
+            { "Threat-Based Target Priority", true },
+            { "Close-Range Wide Crop", true },
             { "Show FOV", true },
             { "Show AI Confidence", false },
             { "Show Tracers", false },
@@ -75,7 +83,8 @@ namespace Korvus.Class
             { "StreamGuard", false },
             { "X Axis Percentage Adjustment", false },
             { "Y Axis Percentage Adjustment", false },
-            { "X Axis Only", false }
+            { "X Axis Only", false },
+            { "ROB RUN HUD Overlay", true }
         };
 
         public static Dictionary<string, dynamic> minimizeState = new()

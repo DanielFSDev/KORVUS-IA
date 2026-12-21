@@ -132,14 +132,19 @@ namespace Korvus.Other
                 _protectedWindows.Remove(hWnd);
             }
 
-            SetWindowDisplayAffinity(hWnd, enable ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
-            window.ShowInTaskbar = !enable;
+            bool keepOverlayExcluded = Korvus.Class.ClickThroughOverlay.IsAlwaysExcludedOverlay(hWnd);
 
-            var extendedStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-            if (enable)
-                SetWindowLong(hWnd, GWL_EXSTYLE, (extendedStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
-            else
-                SetWindowLong(hWnd, GWL_EXSTYLE, (extendedStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW);
+            SetWindowDisplayAffinity(hWnd, (enable || keepOverlayExcluded) ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+            if (!keepOverlayExcluded)
+            {
+                window.ShowInTaskbar = !enable;
+
+                var extendedStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+                if (enable)
+                    SetWindowLong(hWnd, GWL_EXSTYLE, (extendedStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+                else
+                    SetWindowLong(hWnd, GWL_EXSTYLE, (extendedStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW);
+            }
 
             if (enable)
             {

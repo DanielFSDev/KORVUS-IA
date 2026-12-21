@@ -195,6 +195,18 @@ namespace Korvus.Controls
                 {
                     uiManager.T_CursorCheck = t;
                 }, tooltip: "Only trigger when cursor is directly on target. More accurate but may miss some shots.")
+                .AddToggle("Enemy Reticle Check", t =>
+                {
+                    uiManager.T_EnemyReticleCheck = t;
+                }, tooltip: "Uses ROB RUN's red center reticle dot to confirm hostile enemies (works in 3rd-person, 1st-person holosight, and inside cars; prevents firing on props/civilians).")
+                .AddToggle("Ignore Green Ally Reticle", t =>
+                {
+                    uiManager.T_IgnoreGreenAllyReticle = t;
+                }, tooltip: "Immediately blocks Aim Assist, TriggerBOT, and Spray whenever ROB RUN's center reticle dot turns green (ally/teammate).")
+                .AddToggle("Red Reticle Only Aim", t =>
+                {
+                    uiManager.T_RedReticleOnlyAim = t;
+                }, tooltip: "Ultra-safe mode: only moves the crosshair when the red enemy reticle dot is active (with 180ms grace), preventing any pull toward civilians or props.")
                 .AddToggle("Spray Mode", t =>
                 {
                     uiManager.T_SprayMode = t;
@@ -300,6 +312,14 @@ namespace Korvus.Controls
                 {
                     uiManager.T_SmartTargetFilter = t;
                 }, tooltip: "Filters out false positives using shape/size checks and 2-frame confirmation.")
+                .AddToggle("Threat-Based Target Priority", t =>
+                {
+                    uiManager.T_ThreatTargetPriority = t;
+                }, tooltip: "Gives close-range enemies (larger boxes) priority over tiny distant enemies near the crosshair.")
+                .AddToggle("Close-Range Wide Crop", t =>
+                {
+                    uiManager.T_CloseRangeWideCrop = t;
+                }, tooltip: "Automatically captures a wider 480x480 center region (downscaled to 320x320) when an enemy is too close to fit inside the normal 320x320 crop.")
                 .AddToggle("Masking", t =>
                 {
                     uiManager.T_Masking = t;

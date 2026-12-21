@@ -48,6 +48,16 @@ namespace Korvus.AILogic
         private bool IsDynamicModel { get; set; } = false;
 
         public static bool CurrentModelIsDynamic { get; private set; } = false;
+        public static volatile bool ExternalAutoPause;
+        public static volatile bool LastReticleOnEnemy;
+        private static int _lastReticleStateRaw;
+        public static ReticleState LastReticleState
+        {
+            get => (ReticleState)Volatile.Read(ref _lastReticleStateRaw);
+            private set => Volatile.Write(ref _lastReticleStateRaw, (int)value);
+        }
+        private static double _lastInferenceMs;
+        public static double LastInferenceMs => Volatile.Read(ref _lastInferenceMs);
         private int ModelFixedSize { get; set; } = 640;
         private int NUM_CLASSES { get; set; } = 1;
         private Dictionary<int, string> _modelClasses = new Dictionary<int, string>
@@ -62,6 +72,12 @@ namespace Korvus.AILogic
         private const int SAVE_FRAME_COOLDOWN_MS = 500;
 
         private DateTime lastSavedTime = DateTime.MinValue;
+        private long _lastRedReticleTicks;
+        private long _lastCloseTargetTicks;
+        private readonly List<Prediction> _reusableRawPredictions = new(32);
+        private readonly List<Prediction> _reusableFilteredPredictions = new(24);
+        private readonly List<Prediction> _reusableWideRawPredictions = new(32);
+        private readonly List<Prediction> _reusableWidePredictions = new(24);
         private List<string>? _outputNames;
         private RectangleF LastDetectionBox;
         private readonly List<OverlayDetection> _lastFrameDetections = new(16);
@@ -462,6 +478,9 @@ namespace Korvus.AILogic
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool ShouldProcess()
         {
+            if (ExternalAutoPause)
+                return false;
+
             if (AimSettings.ShowDetectedPlayer)
                 return true;
 
@@ -536,10 +555,22 @@ namespace Korvus.AILogic
 
                                 if (closestPrediction == null)
                                 {
-                                    if (_lastPredictionRanInference)
+                                    if (!_lastPredictionRanInference)
                                     {
-                                        DisableOverlay(Dictionary.DetectedPlayerOverlay);
+                                        continue;
                                     }
+
+                                    DisableOverlay(Dictionary.DetectedPlayerOverlay);
+
+                                    // If ROB RUN's center reticle dot turned red (e.g. enemy inside a car or close-up torso missed by YOLO),
+                                    // allow AutoTrigger/Spray Mode to fire directly from the verified red enemy reticle.
+                                    if (AimSettings.EnemyReticleCheck && LastReticleOnEnemy &&
+                                        !(AimSettings.IgnoreGreenAllyReticle && LastReticleState == ReticleState.AllyGreen))
+                                    {
+                                        await AutoTrigger(hasYoloBox: false);
+                                        continue;
+                                    }
+
                                     MouseManager.ResetSprayState();
                                     continue;
                                 }
@@ -564,8 +595,19 @@ namespace Korvus.AILogic
                             }
                             else
                             {
-                                MouseManager.ResetSprayState();
-                                await Task.Delay(1, cancellationToken);
+                                if (ExternalAutoPause)
+                                {
+                                    LastReticleOnEnemy = false;
+                                    LastReticleState = ReticleState.Neutral;
+                                    DisableOverlay(Dictionary.DetectedPlayerOverlay);
+                                    MouseManager.ResetSprayState();
+                                    await Task.Delay(10, cancellationToken);
+                                }
+                                else
+                                {
+                                    MouseManager.ResetSprayState();
+                                    await Task.Delay(1, cancellationToken);
+                                }
                             }
                         }
                     }
@@ -625,9 +667,15 @@ namespace Korvus.AILogic
         #region AI Loop Functions
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private async Task AutoTrigger()
+        private async Task AutoTrigger(bool hasYoloBox = true)
         {
             if (_suppressOutputActions || CasinoAutoBetController.IsAutoBettingActive)
+            {
+                MouseManager.ResetSprayState();
+                return;
+            }
+
+            if (AimSettings.IgnoreGreenAllyReticle && LastReticleState == ReticleState.AllyGreen)
             {
                 MouseManager.ResetSprayState();
                 return;
@@ -642,6 +690,25 @@ namespace Korvus.AILogic
                 CheckSprayRelease();
                 return;
             }
+
+            if (AimSettings.EnemyReticleCheck)
+            {
+                if (!LastReticleOnEnemy)
+                {
+                    if (AimSettings.SprayMode && MouseManager.IsMouseButtonDown)
+                    {
+                        MouseManager.ResetSprayState();
+                    }
+                    return;
+                }
+
+                // Reticle dot is confirmed red on an enemy -> fire directly without blocking on YOLO box gate.
+                await MouseManager.DoTriggerClick(detectionBox: null);
+                return;
+            }
+
+            if (!hasYoloBox)
+                return;
 
             if (AimSettings.SprayMode)
             {
@@ -804,6 +871,20 @@ namespace Korvus.AILogic
             if (_suppressOutputActions || CasinoAutoBetController.IsAutoBettingActive)
                 return;
 
+            if (AimSettings.IgnoreGreenAllyReticle && LastReticleState == ReticleState.AllyGreen)
+                return;
+
+            double msSinceRedReticle = _lastRedReticleTicks > 0
+                ? (Stopwatch.GetTimestamp() - _lastRedReticleTicks) * 1000.0 / Stopwatch.Frequency
+                : double.MaxValue;
+            if (!AimProcessingDecisions.ShouldAllowRedReticleOnlyAim(
+                AimSettings.RedReticleOnlyAim,
+                LastReticleOnEnemy,
+                msSinceRedReticle))
+            {
+                return;
+            }
+
             if (AimSettings.AimAssist &&
                 (AimSettings.ConstantAiTracking ||
                  AimSettings.AimAssist && InputBindingManager.IsHoldingBinding("Aim Keybind") ||
@@ -872,15 +953,51 @@ namespace Korvus.AILogic
             float[] inputArray = _reusableInputArray;
 
             bool needBitmap = AimSettings.CollectDataWhilePlaying;
+            Rectangle? prepareWideBox = null;
+            if (!_benchmarkMode && AimSettings.CloseRangeWideCrop)
+            {
+                int wideSize = Math.Min(Math.Min(ScreenWidth, ScreenHeight), (int)Math.Round(IMAGE_SIZE * 1.5));
+                if (wideSize > IMAGE_SIZE)
+                {
+                    var displayBounds = new Rectangle(ScreenLeft, ScreenTop, ScreenWidth, ScreenHeight);
+                    prepareWideBox = CaptureTargetSelector.SelectDetectionBox(
+                        AimSettings.DetectionAreaType,
+                        wideSize,
+                        displayBounds,
+                        default,
+                        false);
+                }
+            }
+
             Bitmap? frame;
             bool captured;
             using (Benchmark("ScreenGrab"))
             {
                 captured = _captureManager.CaptureToFloat(detectionBox, inputArray, IMAGE_SIZE,
-                    allowStaleCache: _benchmarkMode, needBitmap: needBitmap, out frame);
+                    allowStaleCache: _benchmarkMode, needBitmap: needBitmap, out frame, prepareWideBox: prepareWideBox);
             }
 
             if (!captured) return null;
+
+            ReticleDetectionResult reticleResult = !_benchmarkMode
+                ? EnemyReticleDetector.DetectReticle(inputArray, IMAGE_SIZE)
+                : new ReticleDetectionResult(ReticleState.Neutral, false, 0, 0f);
+            LastReticleState = reticleResult.State;
+            bool reticleRed = reticleResult.State == ReticleState.EnemyRed;
+            LastReticleOnEnemy = reticleRed;
+            if (reticleRed)
+            {
+                _lastRedReticleTicks = Stopwatch.GetTimestamp();
+            }
+            else if (AimSettings.IgnoreGreenAllyReticle && reticleResult.State == ReticleState.AllyGreen)
+            {
+                _targetLock.Reset();
+                _lastFrameDetections.Clear();
+                MouseManager.ResetSprayState();
+                // Mark as processed so AiLoopAsync immediately clears any stale overlay box.
+                _lastPredictionRanInference = true;
+                return null;
+            }
 
             IDisposableReadOnlyCollection<DisposableNamedOnnxValue>? results = null;
             Tensor<float>? outputTensor = null;
@@ -901,7 +1018,10 @@ namespace Korvus.AILogic
                 if (_onnxModel == null) return null;
                 using (Benchmark("ModelInference"))
                 {
+                    long inferStart = Stopwatch.GetTimestamp();
                     results = _onnxModel.Run(_reusableInputs, _outputNames, _modeloptions);
+                    double inferMs = (Stopwatch.GetTimestamp() - inferStart) * 1000.0 / Stopwatch.Frequency;
+                    Volatile.Write(ref _lastInferenceMs, inferMs);
                     _lastPredictionRanInference = true;
                     outputTensor = results[0].AsTensor<float>();
                 }
@@ -926,6 +1046,7 @@ namespace Korvus.AILogic
                     string selectedClass = AimSettings.TargetClass;
                     bool smartFilter = !_benchmarkMode && AimSettings.SmartTargetFilter;
                     bool maskWeapon = !_benchmarkMode && AimSettings.MaskWeaponZone;
+                    bool maskThirdPersonSelf = !_benchmarkMode && AimSettings.ThirdPersonSupport;
 
                     KDPredictions = PredictionFilter.CreatePredictions(
                         outputTensor,
@@ -941,11 +1062,68 @@ namespace Korvus.AILogic
                         fovMinY,
                         fovMaxY,
                         applySmartFilter: smartFilter,
-                        maskWeaponZone: maskWeapon);
+                        maskWeaponZone: maskWeapon,
+                        maskThirdPersonSelf: maskThirdPersonSelf,
+                        reuseRawBuffer: _reusableRawPredictions,
+                        reuseOutputBuffer: _reusableFilteredPredictions);
 
                     if (!_benchmarkMode)
                     {
-                        KDPredictions = _temporalFilter.Filter(KDPredictions, smartFilter ? 2 : 1);
+                        bool engagedForFilter = AimSettings.ConstantAiTracking
+                            || InputBindingManager.IsHoldingBinding("Aim Keybind")
+                            || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
+                        bool bypassTemporal = reticleRed || (engagedForFilter && _targetLock.HasLock);
+                        int requiredHits = (smartFilter && !bypassTemporal) ? 2 : 1;
+                        KDPredictions = _temporalFilter.Filter(KDPredictions, requiredHits);
+                    }
+                }
+
+                bool engaged = AimSettings.ConstantAiTracking
+                    || InputBindingManager.IsHoldingBinding("Aim Keybind")
+                    || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
+
+                if (KDPredictions.Count == 0 && !_benchmarkMode && AimSettings.CloseRangeWideCrop && prepareWideBox.HasValue)
+                {
+                    bool recentlyLostCloseTarget = engaged
+                        && _lastCloseTargetTicks > 0
+                        && ((Stopwatch.GetTimestamp() - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 450.0;
+
+                    if (reticleRed || recentlyLostCloseTarget)
+                    {
+                        Rectangle wideBox = prepareWideBox.Value;
+                        if (_captureManager.CaptureScaledRegionToFloat(wideBox, inputArray, IMAGE_SIZE))
+                        {
+                            using var wideResults = _onnxModel.Run(_reusableInputs, _outputNames, _modeloptions);
+                            var wideTensor = wideResults[0].AsTensor<float>();
+                            if (wideTensor != null)
+                            {
+                                var widePreds = PredictionFilter.CreatePredictions(
+                                    wideTensor,
+                                    wideBox,
+                                    IMAGE_SIZE,
+                                    NUM_DETECTIONS,
+                                    NUM_CLASSES,
+                                    _modelClasses,
+                                    AimSettings.MinimumConfidence,
+                                    AimSettings.TargetClass,
+                                    0f,
+                                    IMAGE_SIZE,
+                                    0f,
+                                    IMAGE_SIZE,
+                                    applySmartFilter: AimSettings.SmartTargetFilter,
+                                    maskWeaponZone: AimSettings.MaskWeaponZone,
+                                    circularFov: false,
+                                    maskThirdPersonSelf: AimSettings.ThirdPersonSupport,
+                                    reuseRawBuffer: _reusableWideRawPredictions,
+                                    reuseOutputBuffer: _reusableWidePredictions);
+
+                                for (int i = 0; i < widePreds.Count; i++)
+                                {
+                                    KDPredictions.Add(AimProcessingDecisions.UnscaleWideCropPrediction(
+                                        widePreds[i], IMAGE_SIZE, wideBox, detectionBox));
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -957,18 +1135,20 @@ namespace Korvus.AILogic
                 }
 
                 Prediction? bestCandidate = null;
-                double bestDistSq = double.MaxValue;
-                double center = IMAGE_SIZE / 2.0;
+                double bestScore = double.MaxValue;
+                bool threatPriority = AimSettings.ThreatTargetPriority;
 
                 using (Benchmark("LinearSearch"))
                 {
-                    foreach (var p in KDPredictions)
+                    for (int i = 0; i < KDPredictions.Count; i++)
                     {
-                        var dx = p.CenterXTranslated * IMAGE_SIZE - center;
-                        var dy = p.CenterYTranslated * IMAGE_SIZE - center;
-                        double d2 = dx * dx + dy * dy;
-
-                        if (d2 < bestDistSq) { bestDistSq = d2; bestCandidate = p; }
+                        var p = KDPredictions[i];
+                        double score = AimProcessingDecisions.ComputeTargetPriorityScore(p, IMAGE_SIZE, threatPriority);
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            bestCandidate = p;
+                        }
                     }
                 }
 
@@ -976,10 +1156,6 @@ namespace Korvus.AILogic
                 {
                     return bestCandidate;
                 }
-
-                bool engaged = AimSettings.ConstantAiTracking
-                    || InputBindingManager.IsHoldingBinding("Aim Keybind")
-                    || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
 
                 Prediction? finalTarget;
                 if (engaged)
@@ -994,6 +1170,11 @@ namespace Korvus.AILogic
 
                 if (finalTarget.HasValue)
                 {
+                    if (finalTarget.Value.Rectangle.Height >= IMAGE_SIZE * 0.34f)
+                    {
+                        _lastCloseTargetTicks = Stopwatch.GetTimestamp();
+                    }
+
                     UpdateDetectionBox(finalTarget.Value, detectionBox);
                     UpdateFrameDetections(KDPredictions, finalTarget.Value, detectionBox);
                     SaveFrame(frame, finalTarget);

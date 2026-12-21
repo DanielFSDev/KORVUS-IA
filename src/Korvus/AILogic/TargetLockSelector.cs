@@ -24,6 +24,8 @@ namespace Korvus.AILogic
         private long _lastSeenTicks;
         private bool _hasVelocity;
 
+        internal bool HasLock => _locked.HasValue;
+
         internal Prediction? SelectTarget(Prediction? bestCandidate, IReadOnlyList<Prediction> predictions)
         {
             long now = Stopwatch.GetTimestamp();
