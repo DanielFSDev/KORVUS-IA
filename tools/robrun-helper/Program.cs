@@ -30,6 +30,24 @@ public static class Program
         }
     }
 
+    private static readonly DateTime StartAssemblyTime = File.GetLastWriteTimeUtc(typeof(Program).Assembly.Location);
+
+    /// <summary>
+    /// Detecta quando a DLL foi substituída (renome + cópia de build novo) para que o helper
+    /// saia sozinho e o monitor o reative com o código novo, sem UAC extra.
+    /// </summary>
+    private static bool SelfUpdateDetected()
+    {
+        try
+        {
+            return File.GetLastWriteTimeUtc(typeof(Program).Assembly.Location) > StartAssemblyTime.AddSeconds(1);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static int Main(string[] args)
     {
         LogLine($"inicio args=[{string.Join(" | ", args)}] elevado={Environment.IsPrivilegedProcess}");
@@ -272,6 +290,12 @@ public static class Program
                 }
 
                 WriteState(outputPath, parser, outputLock);
+
+                if (SelfUpdateDetected())
+                {
+                    LogLine("update detectado; saindo para respawn");
+                    break;
+                }
 
                 if (durationSeconds.HasValue && (DateTime.Now - startedAt).TotalSeconds >= durationSeconds.Value)
                     break;

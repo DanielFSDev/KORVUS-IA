@@ -143,13 +143,22 @@ public sealed class GameProtocolParser
     }
 
     private static bool LooksLikeMessageHeader(ReadOnlySpan<byte> payload)
-        => payload.Length >= 2 && (payload[0] == 0x30 || payload[0] == 0xB0);
+        => HasPlayerRecordMarker(payload);
+
+    /// <summary>
+    /// Small per-player messages carry the marker 0x49 0x01 at offset 6 (ex.: "20 00 .. .. .. .. 49 01 00 00 ..").
+    /// The roster snapshot itself is fragmented and identified by 0x88 0x00 0x00 at offset 8.
+    /// </summary>
+    private static bool HasPlayerRecordMarker(ReadOnlySpan<byte> payload)
+        => payload.Length >= 8 && payload[6] == 0x49 && payload[7] == 0x01;
 
     private static bool TryReadFragmentHeader(ReadOnlySpan<byte> payload, out FragmentHeader header)
     {
         header = default;
 
-        if (payload.Length < 32 || payload[0] != 0xB0 || payload[1] != 0x00)
+        // First byte varies by message flags (0x80/0x90/0xA0/0xB0 observed); the reliable
+        // signature is byte1 == 0x00 plus 0x88 0x00 0x00 at offset 8.
+        if (payload.Length < 32 || payload[1] != 0x00)
             return false;
 
         if (payload[8] != 0x88 || payload[9] != 0x00 || payload[10] != 0x00)
