@@ -11,12 +11,13 @@ namespace AILogic
             public DateTime Timestamp;
         }
 
-        private double _x, _y, _vx, _vy;
+        private readonly AxisKalman _axisX = new();
+        private readonly AxisKalman _axisY = new();
 
-        private double _p00 = 1.0, _p11 = 1.0;
-
-        private const double ProcessNoise = 0.1;
-        private const double MeasurementNoise = 0.5;
+        // Per-axis constant-velocity Kalman (2-state: position + velocity).
+        // q = velocity process noise (px/s^2), r = measurement noise (px^2).
+        private const double VelocityProcessNoise = 2000.0;
+        private const double MeasurementNoise = 100.0;
         private const double MaxVelocity = 5000.0;
 
         private DateTime _lastUpdateTime = DateTime.UtcNow;
@@ -28,10 +29,10 @@ namespace AILogic
 
             if (!_initialized)
             {
-                _x = detection.X;
-                _y = detection.Y;
-                _vx = 0;
-                _vy = 0;
+                _axisX.Position = detection.X;
+                _axisY.Position = detection.Y;
+                _axisX.Velocity = 0;
+                _axisY.Velocity = 0;
                 _lastUpdateTime = now;
                 _initialized = true;
                 return;
@@ -40,28 +41,14 @@ namespace AILogic
             double dt = (now - _lastUpdateTime).TotalSeconds;
             dt = Math.Clamp(dt, 0.001, 0.1);
 
-            double predictedX = _x + _vx * dt;
-            double predictedY = _y + _vy * dt;
+            _axisX.Predict(dt, VelocityProcessNoise);
+            _axisY.Predict(dt, VelocityProcessNoise);
 
-            _p00 += ProcessNoise;
-            _p11 += ProcessNoise;
+            _axisX.Update(detection.X, MeasurementNoise);
+            _axisY.Update(detection.Y, MeasurementNoise);
 
-            double innovationX = detection.X - predictedX;
-            double innovationY = detection.Y - predictedY;
-
-            double K = _p00 / (_p00 + MeasurementNoise);
-
-            _x = predictedX + K * innovationX;
-            _y = predictedY + K * innovationY;
-
-            _vx += K * innovationX / dt;
-            _vy += K * innovationY / dt;
-
-            _vx = Math.Clamp(_vx, -MaxVelocity, MaxVelocity);
-            _vy = Math.Clamp(_vy, -MaxVelocity, MaxVelocity);
-
-            _p00 *= (1 - K);
-            _p11 *= (1 - K);
+            _axisX.Velocity = Math.Clamp(_axisX.Velocity, -MaxVelocity, MaxVelocity);
+            _axisY.Velocity = Math.Clamp(_axisY.Velocity, -MaxVelocity, MaxVelocity);
 
             _lastUpdateTime = now;
         }
@@ -71,8 +58,8 @@ namespace AILogic
             var now = DateTime.UtcNow;
             double dt = (now - _lastUpdateTime).TotalSeconds;
 
-            double currentX = _x + _vx * dt;
-            double currentY = _y + _vy * dt;
+            double currentX = _axisX.Position + (_axisX.Velocity * dt);
+            double currentY = _axisY.Position + (_axisY.Velocity * dt);
 
             double leadTime = AimSettings.KalmanLeadTime;
 
@@ -84,8 +71,8 @@ namespace AILogic
                 leadTime = Math.Clamp(leadTime, 0.02, 0.3);
             }
 
-            double predictedX = currentX + _vx * leadTime;
-            double predictedY = currentY + _vy * leadTime;
+            double predictedX = currentX + (_axisX.Velocity * leadTime);
+            double predictedY = currentY + (_axisY.Velocity * leadTime);
 
             return new Detection
             {
@@ -97,9 +84,55 @@ namespace AILogic
 
         public void Reset()
         {
-            _x = _y = _vx = _vy = 0;
-            _p00 = _p11 = 1.0;
+            _axisX.Reset();
+            _axisY.Reset();
             _initialized = false;
+        }
+
+        private sealed class AxisKalman
+        {
+            public double Position;
+            public double Velocity;
+
+            private double _pp = 1000.0;
+            private double _pv = 0.0;
+            private double _vv = 1000.0;
+
+            // Constant-velocity predict with discretized process noise q (px/s^2):
+            // P = F P F^T + q * [[dt^4/4, dt^3/2], [dt^3/2, dt^2]]
+            public void Predict(double dt, double q)
+            {
+                double dt2 = dt * dt;
+                Position += Velocity * dt;
+                _pp += (2.0 * _pv * dt) + (_vv * dt2) + (q * dt2 * dt2 / 4.0);
+                _pv += (_vv * dt) + (q * dt2 * dt / 2.0);
+                _vv += q * dt2;
+            }
+
+            // Position measurement update with H = [1, 0].
+            public void Update(double measurement, double r)
+            {
+                double innovation = measurement - Position;
+                double s = _pp + r;
+                double k0 = _pp / s;
+                double k1 = _pv / s;
+
+                Position += k0 * innovation;
+                Velocity += k1 * innovation;
+
+                _pp *= (1.0 - k0);
+                _pv *= (1.0 - k0);
+                _vv -= k1 * _pv;
+            }
+
+            public void Reset()
+            {
+                Position = 0.0;
+                Velocity = 0.0;
+                _pp = 1000.0;
+                _pv = 0.0;
+                _vv = 1000.0;
+            }
         }
     }
 
@@ -116,6 +149,7 @@ namespace AILogic
         private DateTime _lastUpdateTime;
         private const double Alpha = 0.5;
         private const double MaxVelocity = 5000.0;
+        private const double TargetSwitchJumpPx = 400.0;
 
         private double _emaX, _emaY;
         private double _velocityX, _velocityY;
@@ -141,6 +175,23 @@ namespace AILogic
                 _velocityY = 0;
                 _lastUpdateTime = now;
                 _initialized = true;
+                return;
+            }
+
+            // Target switch: re-seed the EMA/velocity so the previous target's
+            // state never drags the estimate across a jump.
+            double jumpX = detection.X - _emaX;
+            double jumpY = detection.Y - _emaY;
+            if (jumpX > TargetSwitchJumpPx || jumpX < -TargetSwitchJumpPx ||
+                jumpY > TargetSwitchJumpPx || jumpY < -TargetSwitchJumpPx)
+            {
+                _emaX = detection.X;
+                _emaY = detection.Y;
+                _prevX = detection.X;
+                _prevY = detection.Y;
+                _velocityX = 0;
+                _velocityY = 0;
+                _lastUpdateTime = now;
                 return;
             }
 

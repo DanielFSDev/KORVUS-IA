@@ -66,16 +66,30 @@ namespace Korvus
         private ScrollViewer? CurrentScrollViewer;
         public double ActualFOV { get; set; } = 640;
         private double _currentGradientAngle;
-        private bool _performanceHelperOpen;
         private bool _isShuttingDown;
         private bool _sessionSavedOnExit;
         private static bool _startupComplete;
         private static MainWindow? _instance;
         private DispatcherTimer? _autoSaveTimer;
         private DispatcherTimer? _robRunSessionTimer;
+        private DispatcherTimer? _robRunFastCombatTimer;
         private readonly RobRunSessionMonitor _robRunSessionMonitor = new();
+        private readonly RobRunFastCombatTracker _robRunFastCombatTracker = new();
+        private readonly RobRunFarmTracker _robRunFarmTracker = new();
+        private RobRunRosterMonitor? _rosterMonitor;
         private RobRunSessionInfo? _lastRobRunSession;
+        private FastCombatStateSnapshot _lastFastCombatState;
+        private bool _hasFastCombatState;
+        private volatile bool _robRunGameRunning;
+        private int _fastCombatPollInFlight;
+        private int _sessionPollInFlight;
+        private readonly List<AnimationClock> _ambientClocks = new();
+        private bool _ambientEffectsPaused;
+        private RobRunFarmSnapshot? _lastRobRunFarm;
+        private Korvus.Visuality.RobRunFarmWindow? _robRunFarmWindow;
         private Korvus.Visuality.RobRunHudOverlay? _robRunHudOverlay;
+        private string _lastAppliedWeaponItem = "";
+        private bool _isSavingDiagnosticMiss;
 
         private static readonly string[] MenuNames = { "KorvusMenu", "CasinoMenu", "ModelMenu", "SettingsMenu", "AboutMenu" };
 
@@ -150,6 +164,10 @@ namespace Korvus
                 CreateAmbientEffects();
                 PlayWindowEntrance();
                 EnhanceUiVisuals();
+                StateChanged += (_, _) => UpdateAmbientEffectsPlayback();
+                Activated += (_, _) => UpdateAmbientEffectsPlayback();
+                Deactivated += (_, _) => UpdateAmbientEffectsPlayback();
+                UpdateAmbientEffectsPlayback();
                 StartRobRunSessionMonitor();
             }
             catch (Exception ex)
@@ -195,7 +213,9 @@ namespace Korvus
                     double driftX = rng.Next(25, 70) * (rng.Next(2) == 0 ? 1 : -1);
                     double driftY = rng.Next(25, 70) * (rng.Next(2) == 0 ? 1 : -1);
 
-                    transform.BeginAnimation(TranslateTransform.XProperty,
+                    StartManagedAmbientAnimation(
+                        transform,
+                        TranslateTransform.XProperty,
                         new DoubleAnimation(0, driftX, TimeSpan.FromSeconds(rng.Next(9, 16)))
                         {
                             RepeatBehavior = RepeatBehavior.Forever,
@@ -204,7 +224,9 @@ namespace Korvus
                             BeginTime = TimeSpan.FromSeconds(rng.NextDouble() * 4)
                         });
 
-                    transform.BeginAnimation(TranslateTransform.YProperty,
+                    StartManagedAmbientAnimation(
+                        transform,
+                        TranslateTransform.YProperty,
                         new DoubleAnimation(0, driftY, TimeSpan.FromSeconds(rng.Next(10, 18)))
                         {
                             RepeatBehavior = RepeatBehavior.Forever,
@@ -213,7 +235,9 @@ namespace Korvus
                             BeginTime = TimeSpan.FromSeconds(rng.NextDouble() * 4)
                         });
 
-                    orb.BeginAnimation(OpacityProperty,
+                    StartManagedAmbientAnimation(
+                        orb,
+                        OpacityProperty,
                         new DoubleAnimation(0.25, 0.8, TimeSpan.FromSeconds(rng.Next(4, 9)))
                         {
                             RepeatBehavior = RepeatBehavior.Forever,
@@ -225,6 +249,40 @@ namespace Korvus
             catch
             {
 
+            }
+        }
+
+        private void StartManagedAmbientAnimation(IAnimatable target, DependencyProperty property, AnimationTimeline animation)
+        {
+            var clock = animation.CreateClock();
+            target.ApplyAnimationClock(property, clock);
+            _ambientClocks.Add(clock);
+        }
+
+        private void UpdateAmbientEffectsPlayback()
+        {
+            if (_isShuttingDown)
+                return;
+
+            bool shouldPause = WindowState == WindowState.Minimized || !IsActive;
+            if (shouldPause == _ambientEffectsPaused)
+                return;
+
+            _ambientEffectsPaused = shouldPause;
+
+            if (AmbientCanvas != null)
+                AmbientCanvas.Visibility = shouldPause ? Visibility.Collapsed : Visibility.Visible;
+
+            for (int i = 0; i < _ambientClocks.Count; i++)
+            {
+                var controller = _ambientClocks[i].Controller;
+                if (controller == null)
+                    continue;
+
+                if (shouldPause)
+                    controller.Pause();
+                else
+                    controller.Resume();
             }
         }
 
@@ -262,7 +320,9 @@ namespace Korvus
                         Opacity = 0.65
                     };
                     KorvusLogo.Effect = glow;
-                    glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.BlurRadiusProperty,
+                    StartManagedAmbientAnimation(
+                        glow,
+                        System.Windows.Media.Effects.DropShadowEffect.BlurRadiusProperty,
                         new DoubleAnimation(10, 22, TimeSpan.FromSeconds(2.2))
                         {
                             RepeatBehavior = RepeatBehavior.Forever,
@@ -308,7 +368,7 @@ namespace Korvus
             _currentMenu = "KorvusMenu";
         }
 
-        private async Task InitializeApplicationAsync()
+        private Task InitializeApplicationAsync()
         {
             CheckRunningFromTemp();
 
@@ -324,12 +384,46 @@ namespace Korvus
             ListenForKeybinds();
 
             DisplayManager.DisplayChanged += OnDisplayChanged;
+            return Task.CompletedTask;
         }
 
         private void OnDisplayChanged(object? sender, DisplayChangedEventArgs e)
         {
-
             DisplayManager.ForceUpdateWindows();
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is { HasShutdownStarted: false, HasShutdownFinished: false })
+            {
+                dispatcher.BeginInvoke(KeepWindowInsideActiveMonitor);
+            }
+        }
+
+        private void KeepWindowInsideActiveMonitor()
+        {
+            try
+            {
+                var work = DisplayManager.WorkingArea;
+                double sx = DisplayManager.CurrentDpiScaleX;
+                double sy = DisplayManager.CurrentDpiScaleY;
+                var (leftDip, topDip, widthDip, heightDip) = DisplayScaleMath.PhysicalBoundsToDip(
+                    work.Left, work.Top, work.Width, work.Height, sx, sy);
+
+                double winW = ActualWidth > 0 ? ActualWidth : Width;
+                double winH = ActualHeight > 0 ? ActualHeight : Height;
+
+                if (Left < leftDip || Left + winW > leftDip + widthDip)
+                {
+                    Left = Math.Clamp(Left, leftDip, leftDip + Math.Max(0, widthDip - winW));
+                }
+
+                if (Top < topDip || Top + winH > topDip + heightDip)
+                {
+                    Top = Math.Clamp(Top, topDip, topDip + Math.Max(0, heightDip - winH));
+                }
+            }
+            catch
+            {
+            }
         }
 
         private void CheckRunningFromTemp()
@@ -425,7 +519,7 @@ namespace Korvus
                     {
                         ThemeManager.SetThemeColor(colorString);
                     }
-                    catch (Exception ex)
+                    catch (Exception)
                     {
                     }
                 }
@@ -437,13 +531,35 @@ namespace Korvus
             var keybinds = new[]
             {
                 "Aim Keybind", "Second Aim Keybind", "Dynamic FOV Keybind",
-                "Emergency Stop Keybind", "Model Switch Keybind"
+                "Emergency Stop Keybind", "Model Switch Keybind", "Save Miss Keybind", "Range Preset Keybind"
             };
 
             foreach (var keybind in keybinds)
             {
-                bindingManager.SetupDefault(keybind, Dictionary.bindingSettings[keybind].ToString());
+                string keyValue = Dictionary.bindingSettings.TryGetValue(keybind, out var rawKey)
+                    ? rawKey?.ToString() ?? ""
+                    : keybind switch
+                    {
+                        "Save Miss Keybind" => "F11",
+                        "Range Preset Keybind" => "F9",
+                        _ => ""
+                    };
+                if (!string.IsNullOrWhiteSpace(keyValue))
+                {
+                    bindingManager.SetupDefault(keybind, keyValue);
+                }
             }
+
+            string casinoStopKey = Korvus.Casino.CasinoSettings.Load().AutoBetStopKey;
+            UpdateCasinoAutoBetStopKey(casinoStopKey);
+        }
+
+        internal void UpdateCasinoAutoBetStopKey(string key)
+        {
+            string normalized = Korvus.Casino.CasinoSettings.IsValidFunctionKey(key)
+                ? key.Trim().ToUpperInvariant()
+                : "F8";
+            bindingManager.SetupDefault("Casino AutoBet Stop Keybind", normalized);
         }
 
         private void ConfigurePropertyChangers()
@@ -515,16 +631,13 @@ namespace Korvus
                     }
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
             }
         }
 
         private void InitializeFileManager(ModelMenuControl modelMenu)
         {
-            FileManager.ModelLoaded -= OnModelLoaded;
-            FileManager.ModelLoaded += OnModelLoaded;
-
             if (_fileManager == null)
             {
                 _fileManager = new Lazy<FileManager>(() => new FileManager(
@@ -537,28 +650,10 @@ namespace Korvus
                 {
                     var fm = _fileManager.Value;
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
                 }
             }
-        }
-
-        private void OnModelLoaded(AIManager manager)
-        {
-
-            return;
-        }
-
-        internal void ShowPerformanceHelper()
-        {
-
-            return;
-        }
-
-        private void ShowPerformanceHelper(AIManager manager, PerformanceHelperWindow.LaunchMode launchMode)
-        {
-
-            return;
         }
 
         internal async Task<bool> ChangeImageSizeAsync(string newSize)
@@ -567,7 +662,7 @@ namespace Korvus
                 return false;
 
             newSize = newSize.Trim();
-            if (!int.TryParse(newSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out int requestedSize))
+            if (!int.TryParse(newSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out int requestedSize) || requestedSize <= 0)
                 return false;
 
             await FileManager.ModelOperationLock.WaitAsync();
@@ -575,6 +670,7 @@ namespace Korvus
             string? previousSize = null;
             string? loadedModel = null;
             string? modelPath = null;
+            bool shouldAutoSave = false;
 
             try
             {
@@ -582,17 +678,56 @@ namespace Korvus
                 {
                     Dictionary.dropdownState["Image Size"] = newSize;
                     SettingsMenuControlInstance?.UpdateImageSizeDropdown(newSize);
+                    shouldAutoSave = true;
                     LogManager.Log(LogManager.LogLevel.Info, $"Image size set to {newSize}x{newSize} (no model loaded)", true, 2000);
                     return true;
                 }
 
-                previousSize = Dictionary.dropdownState["Image Size"];
-                loadedModel = Dictionary.lastLoadedModel;
-                modelPath = Path.Combine("bin/models", loadedModel);
                 AIManager managerToReplace = FileManager.AIManager;
+                previousSize = managerToReplace.IMAGE_SIZE > 0
+                    ? managerToReplace.IMAGE_SIZE.ToString(CultureInfo.InvariantCulture)
+                    : (Convert.ToString((object)Dictionary.dropdownState["Image Size"], CultureInfo.InvariantCulture) ?? "640");
+                loadedModel = Dictionary.lastLoadedModel;
+
+                if (requestedSize == managerToReplace.IMAGE_SIZE)
+                {
+                    Dictionary.dropdownState["Image Size"] = newSize;
+                    SettingsMenuControlInstance?.UpdateImageSizeDropdown(newSize);
+                    return true;
+                }
+
+                if (!managerToReplace.IsDynamic)
+                {
+                    string fixedSizeStr = managerToReplace.IMAGE_SIZE.ToString(CultureInfo.InvariantCulture);
+                    Dictionary.dropdownState["Image Size"] = fixedSizeStr;
+                    SettingsMenuControlInstance?.UpdateImageSizeDropdown(fixedSizeStr);
+                    LogManager.Log(
+                        LogManager.LogLevel.Warning,
+                        $"O modelo atual possui tamanho fixo ({fixedSizeStr}x{fixedSizeStr}); não é possível alterar para {newSize}x{newSize}.",
+                        true,
+                        4000);
+                    return false;
+                }
+
+                modelPath = (!string.IsNullOrWhiteSpace(managerToReplace.ModelPath) && File.Exists(managerToReplace.ModelPath))
+                    ? managerToReplace.ModelPath
+                    : FileManager.ResolveModelPath(loadedModel);
+
+                if (string.IsNullOrWhiteSpace(modelPath))
+                {
+                    Dictionary.dropdownState["Image Size"] = previousSize;
+                    SettingsMenuControlInstance?.UpdateImageSizeDropdown(previousSize);
+                    LogManager.Log(
+                        LogManager.LogLevel.Error,
+                        $"Arquivo do modelo '{loadedModel}' não encontrado para recarregar em {newSize}x{newSize}.",
+                        true,
+                        5000);
+                    return false;
+                }
+
                 LogManager.Log(LogManager.LogLevel.Info, $"Image size changing to {newSize}");
 
-                managerToReplace.RequestSizeChange(requestedSize);
+                managerToReplace.PauseForSizeChange();
                 await Task.Delay(100);
 
                 FileManager.AIManager = null;
@@ -610,6 +745,7 @@ namespace Korvus
                     string actualSize = AimSettings.ImageSize.ToString(CultureInfo.InvariantCulture);
                     Dictionary.dropdownState["Image Size"] = actualSize;
                     SettingsMenuControlInstance?.UpdateImageSizeDropdown(actualSize);
+                    shouldAutoSave = true;
 
                     if (actualSize == newSize)
                     {
@@ -695,6 +831,10 @@ namespace Korvus
             {
                 FileManager.CurrentlyLoadingModel = false;
                 FileManager.ModelOperationLock.Release();
+                if (shouldAutoSave)
+                {
+                    RequestAutoSave();
+                }
             }
         }
 
@@ -749,6 +889,10 @@ namespace Korvus
         private static readonly SolidColorBrush BrushBadgeHighPingBg = FreezeBrush(Color.FromArgb(0x38, 0xF5, 0x9E, 0x0B));
         private static readonly SolidColorBrush BrushBadgeHighPingBorder = FreezeBrush(Color.FromArgb(0xAA, 0xF5, 0x9E, 0x0B));
         private static readonly SolidColorBrush BrushBadgeHighPingFg = FreezeBrush(Color.FromRgb(0xFD, 0xE6, 0x8A));
+        private static readonly SolidColorBrush BrushFarmBtnNormalBg = FreezeBrush(Color.FromArgb(0x18, 0x22, 0xC5, 0x5E));
+        private static readonly SolidColorBrush BrushFarmBtnNormalBorder = FreezeBrush(Color.FromArgb(0x44, 0x22, 0xC5, 0x5E));
+        private static readonly SolidColorBrush BrushFarmBtnReadyBg = FreezeBrush(Color.FromArgb(0x55, 0x22, 0xC5, 0x5E));
+        private static readonly SolidColorBrush BrushFarmBtnReadyBorder = FreezeBrush(Color.FromRgb(0x4A, 0xDE, 0x80));
         private static readonly SolidColorBrush BrushBadgePausedBg = FreezeBrush(Color.FromArgb(0x33, 0x38, 0xBD, 0xF8));
         private static readonly SolidColorBrush BrushBadgePausedBorder = FreezeBrush(Color.FromArgb(0xAA, 0x38, 0xBD, 0xF8));
         private static readonly SolidColorBrush BrushBadgePausedFg = FreezeBrush(Color.FromRgb(0xBA, 0xE6, 0xFD));
@@ -770,18 +914,162 @@ namespace Korvus
             _robRunSessionTimer.Tick += (_, _) =>
             {
                 if (!_isShuttingDown)
+                {
                     UpdateRobRunSessionFooter();
+
+                    foreach (string warning in SafeJsonFile.TakePendingWarnings())
+                        LogManager.Log(LogManager.LogLevel.Warning, warning, true, 8000);
+                }
             };
             _robRunSessionTimer.Start();
+
+            // Fast 75ms incremental combat log watcher eliminates the 1-second delay when exiting a car or switching weapons.
+            _robRunFastCombatTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
+            _robRunFastCombatTimer.Tick += (_, _) =>
+            {
+                if (!_isShuttingDown)
+                    PollFastCombatState();
+            };
+            _robRunFastCombatTimer.Start();
+        }
+
+        private void PollFastCombatState()
+        {
+            if (!_robRunGameRunning)
+                return;
+
+            if (Interlocked.CompareExchange(ref _fastCombatPollInFlight, 1, 0) != 0)
+                return;
+
+            // Offload file I/O (including initial multi-MB Player.log catch-up) off the WPF UI thread.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var fast = _robRunFastCombatTracker.Poll(gameRunning: true);
+                    if (_isShuttingDown || !_robRunGameRunning)
+                        return;
+
+                    bool nonCombatPause = AimSettings.AutoPauseNonCombat && fast.IsNonCombatState;
+                    AIManager.ExternalAutoPause = fast.ShouldAutoPauseAim || nonCombatPause;
+
+                    string activeWeapon = fast.InRoom ? fast.CurrentItemInHands : "";
+                    RecoilControlManager.CurrentWeaponKey = activeWeapon;
+                    WeaponProfileManager.ActiveWeaponKey = activeWeapon;
+
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_isShuttingDown || !_robRunGameRunning)
+                            return;
+
+                        try
+                        {
+                            ApplyAutoWeaponModeCore(
+                                gameRunning: true,
+                                inRoom: fast.InRoom,
+                                currentItemInHands: fast.CurrentItemInHands,
+                                currentItemKind: fast.CurrentItemKind,
+                                currentItemDisplay: RobRunSessionInfo.FormatHeldItemDisplay(fast.CurrentItemInHands),
+                                isRecentBaseInteraction: fast.IsRecentBaseInteraction(DateTime.Now));
+
+                            bool changed = !_hasFastCombatState
+                                || fast.CharacterState != _lastFastCombatState.CharacterState
+                                || fast.GameState != _lastFastCombatState.GameState
+                                || fast.InRoom != _lastFastCombatState.InRoom
+                                || !string.Equals(fast.CurrentItemInHands, _lastFastCombatState.CurrentItemInHands, StringComparison.OrdinalIgnoreCase);
+
+                            _lastFastCombatState = fast;
+                            _hasFastCombatState = true;
+
+                            var currentInfo = _lastRobRunSession;
+                            if (changed && currentInfo != null && _robRunHudOverlay != null && _robRunHudOverlay.IsVisible)
+                            {
+                                var liveInfo = RobRunFastCombatTracker.MergeIntoSessionInfo(currentInfo, fast, hasFastState: true);
+                                SyncRobRunHudOverlay(liveInfo, _lastRobRunFarm);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }));
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _fastCombatPollInFlight, 0);
+                }
+            });
         }
 
         private void UpdateRobRunSessionFooter()
         {
+            if (_isShuttingDown)
+                return;
+
+            if (Interlocked.CompareExchange(ref _sessionPollInFlight, 1, 0) != 0)
+                return;
+
+            // Offload process enumeration and Player.log / JSON I/O off the WPF UI thread.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var info = _robRunSessionMonitor.Poll();
+                    string foregroundProcess = GameFocusMonitor.GetForegroundProcessName();
+                    var farm = _robRunFarmTracker.Poll(info.InRoom ? info.RoomId : null);
+
+                    if (_isShuttingDown)
+                        return;
+
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (!_isShuttingDown)
+                        {
+                            ApplyRobRunSessionFooter(info, farm, foregroundProcess);
+                        }
+                    }));
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _sessionPollInFlight, 0);
+                }
+            });
+        }
+
+        private void ApplyRobRunSessionFooter(RobRunSessionInfo info, RobRunFarmSnapshot farm, string foregroundProcess)
+        {
             try
             {
-                var info = _robRunSessionMonitor.Poll();
                 _lastRobRunSession = info;
-                AIManager.ExternalAutoPause = info.ShouldAutoPauseAim;
+                _lastRobRunFarm = farm;
+                _robRunGameRunning = info.GameRunning;
+
+                if (!info.GameRunning)
+                {
+                    _hasFastCombatState = false;
+                    _lastFastCombatState = default;
+                }
+
+                // When the 75ms incremental tracker is active, keep it as the single source of truth
+                // for real-time combat state so the 1s footer poll never reverts pause/weapon state.
+                bool useFastCombatAuthority = info.GameRunning && _hasFastCombatState;
+                var effectiveInfo = RobRunFastCombatTracker.MergeIntoSessionInfo(info, _lastFastCombatState, useFastCombatAuthority);
+
+                if (!useFastCombatAuthority)
+                {
+                    bool nonCombatPause = AimSettings.AutoPauseNonCombat && info.GameRunning && info.IsNonCombatState;
+                    AIManager.ExternalAutoPause = info.ShouldAutoPauseAim || nonCombatPause;
+                }
+                AIManager.ExternalRobRunFocused = GameFocusMonitor.IsRobRunFocused(info.GameRunning, foregroundProcess);
+                AIManager.ExternalUnfocusedPause = GameFocusMonitor.ShouldPauseForUnfocusedGame(
+                    AimSettings.LowPowerWhenUnfocused,
+                    info.GameRunning,
+                    foregroundProcess);
 
                 if (RobRunSessionText != null)
                 {
@@ -883,22 +1171,181 @@ namespace Korvus
                     CopySessionButton.IsEnabled = info.InRoom && !string.IsNullOrEmpty(info.RoomId);
                 }
 
-                SyncRobRunHudOverlay(info);
+                foreach (var completed in farm.NewlyCompletedTimers)
+                {
+                    LogManager.Log(LogManager.LogLevel.Info, $"⏰ Timer ROB RUN pronto: {completed.Name}!", true, 6000);
+                }
+
+                if (FarmSessionButton != null)
+                {
+                    DateTime now = DateTime.Now;
+                    var nextTimer = farm.NextUrgentTimer(now);
+                    if (nextTimer != null)
+                    {
+                        bool finished = nextTimer.IsFinished(now);
+                        FarmSessionButton.Content = finished
+                            ? "⏰ PRONTO!"
+                            : $"Farm • {RobRunSessionFormat.FormatDuration(nextTimer.GetRemaining(now))}";
+                        FarmSessionButton.Background = finished ? BrushFarmBtnReadyBg : BrushFarmBtnNormalBg;
+                        FarmSessionButton.BorderBrush = finished ? BrushFarmBtnReadyBorder : BrushFarmBtnNormalBorder;
+                    }
+                    else
+                    {
+                        FarmSessionButton.Content = farm.ProfitPerHour > 0
+                            ? $"Farm • {RobRunFarmTracker.FormatMoney(farm.ProfitPerHour)}/h"
+                            : (farm.TotalFarmActions > 0 ? $"Farm ({farm.TotalFarmActions})" : "Farm");
+                        FarmSessionButton.Background = BrushFarmBtnNormalBg;
+                        FarmSessionButton.BorderBrush = BrushFarmBtnNormalBorder;
+                    }
+                }
+
+                if (_robRunFarmWindow != null && _robRunFarmWindow.IsVisible)
+                {
+                    _robRunFarmWindow.UpdateSnapshot(farm, info.InRoom ? info.RoomId : "");
+                }
+
+                if (!useFastCombatAuthority)
+                {
+                    string activeWeapon = info.InRoom ? info.CurrentItemInHands : "";
+                    RecoilControlManager.CurrentWeaponKey = activeWeapon;
+                    WeaponProfileManager.ActiveWeaponKey = activeWeapon;
+                    ApplyAutoWeaponMode(info);
+
+                    if (info.GameRunning)
+                    {
+                        PollFastCombatState();
+                    }
+                }
+                SyncRobRunHudOverlay(effectiveInfo, farm);
             }
             catch
             {
             }
         }
 
-        private static (string Text, bool IsPaused) BuildHudAiStatus()
+        private void ApplyAutoWeaponMode(RobRunSessionInfo info)
         {
-            if (AIManager.ExternalAutoPause)
-                return ("Pausada (Menu/Load)", true);
+            ApplyAutoWeaponModeCore(
+                gameRunning: info.GameRunning,
+                inRoom: info.InRoom,
+                currentItemInHands: info.CurrentItemInHands,
+                currentItemKind: info.CurrentItemKind,
+                currentItemDisplay: info.CurrentItemDisplay,
+                isRecentBaseInteraction: info.IsRecentBaseInteraction);
+        }
 
-            var activeModes = new List<string>(5);
-            if (AimSettings.AimAssist) activeModes.Add("Mira");
+        private void ApplyAutoWeaponModeCore(
+            bool gameRunning,
+            bool inRoom,
+            string currentItemInHands,
+            RobRunHeldItemKind currentItemKind,
+            string currentItemDisplay,
+            bool isRecentBaseInteraction)
+        {
+            bool baseInteractionPause = AimSettings.AutoPauseNonCombat
+                && gameRunning
+                && isRecentBaseInteraction
+                && !InputBindingManager.IsHoldingBinding("Aim Keybind")
+                && !InputBindingManager.IsHoldingBinding("Second Aim Keybind");
+
+            if (!AimSettings.AutoWeaponMode || !gameRunning || !inRoom)
+            {
+                if (baseInteractionPause && !AIManager.ExternalTriggerPause)
+                    MouseManager.ResetSprayState();
+                AIManager.ExternalTriggerPause = baseInteractionPause;
+                _lastAppliedWeaponItem = "";
+                return;
+            }
+
+            if (currentItemKind is RobRunHeldItemKind.Consumable or RobRunHeldItemKind.Utility || baseInteractionPause)
+            {
+                if (!AIManager.ExternalTriggerPause)
+                {
+                    AIManager.ExternalTriggerPause = true;
+                    MouseManager.ResetSprayState();
+                }
+                if (currentItemKind is RobRunHeldItemKind.Consumable or RobRunHeldItemKind.Utility)
+                    _lastAppliedWeaponItem = currentItemInHands;
+                return;
+            }
+
+            AIManager.ExternalTriggerPause = false;
+
+            if (currentItemKind == RobRunHeldItemKind.None)
+                return;
+
+            if (string.Equals(_lastAppliedWeaponItem, currentItemInHands, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _lastAppliedWeaponItem = currentItemInHands;
+
+            if (Dictionary.lastLoadedModel == "N/A")
+                return;
+
+            if (currentItemKind == RobRunHeldItemKind.AutomaticWeapon)
+            {
+                if (Dictionary.toggleState["Spray Mode"] != true)
+                {
+                    Dictionary.toggleState["Spray Mode"] = true;
+                    if (uiManager.T_SprayMode != null) UpdateToggleUI(uiManager.T_SprayMode, true);
+                }
+                if (Dictionary.toggleState["Auto Trigger"] == true)
+                {
+                    Dictionary.toggleState["Auto Trigger"] = false;
+                    if (uiManager.T_AutoTrigger != null) UpdateToggleUI(uiManager.T_AutoTrigger, false);
+                }
+                UpdateAimAssistSliderVisibility();
+                _robRunHudOverlay?.ShowFlashNotice($"Arma Auto: Modo Spray ({currentItemDisplay})", 2.2);
+            }
+            else if (currentItemKind == RobRunHeldItemKind.SemiAutoWeapon)
+            {
+                if (Dictionary.toggleState["Spray Mode"] == true)
+                {
+                    Dictionary.toggleState["Spray Mode"] = false;
+                    MouseManager.ResetSprayState();
+                    if (uiManager.T_SprayMode != null) UpdateToggleUI(uiManager.T_SprayMode, false);
+                }
+                if (Dictionary.toggleState["Auto Trigger"] != true)
+                {
+                    Dictionary.toggleState["Auto Trigger"] = true;
+                    if (uiManager.T_AutoTrigger != null) UpdateToggleUI(uiManager.T_AutoTrigger, true);
+                }
+                UpdateAimAssistSliderVisibility();
+                _robRunHudOverlay?.ShowFlashNotice($"Arma Semi: TriggerBOT ({currentItemDisplay})", 2.2);
+            }
+        }
+
+        private static (string Text, bool IsPaused) BuildHudAiStatus(RobRunSessionInfo info)
+        {
+            if (AIManager.ExternalAbBenchmarkPause)
+                return ("Pausada (Bench A/B)", true);
+
+            if (AIManager.ExternalCasinoPause)
+                return ("Pausada (Cassino)", true);
+
+            if (AIManager.ExternalUnfocusedPause)
+                return ("Pausada (Alt+Tab)", true);
+
+            if (AIManager.ExternalAutoPause)
+            {
+                if (AimSettings.AutoPauseNonCombat && info.GameRunning && info.IsNonCombatState && !string.IsNullOrEmpty(info.CharacterStateDisplay))
+                    return ($"Pausada ({info.CharacterStateDisplay})", true);
+                return ("Pausada (Menu/Load)", true);
+            }
+
+            if (AIManager.ExternalTriggerPause)
+            {
+                if (AimSettings.AutoPauseNonCombat && info.GameRunning && info.IsRecentBaseInteraction)
+                    return ("Tiro pausado (Base)", true);
+                if (AimSettings.AutoWeaponMode)
+                    return ("Tiro pausado (Item)", true);
+            }
+
+            var activeModes = new List<string>(6);
+            if (AimSettings.AimAssist) activeModes.Add(AimSettings.StrongEnemyLock ? "Mira+" : "Mira");
             if (AimSettings.SprayMode) activeModes.Add("Spray");
             if (AimSettings.AutoTrigger) activeModes.Add("Trigger");
+            if (AimSettings.RecoilControl) activeModes.Add("RCS");
             if (AimSettings.EnemyReticleCheck || AimSettings.IgnoreGreenAllyReticle)
             {
                 string dot = AIManager.LastReticleState switch
@@ -909,6 +1356,10 @@ namespace Korvus
                 };
                 activeModes.Add(dot);
             }
+            if (AimSettings.AutoWeaponMode) activeModes.Add("AutoArma");
+            var rangeAdj = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
+            if (!string.IsNullOrEmpty(rangeAdj.ShortTag))
+                activeModes.Add($"[{rangeAdj.ShortTag}]");
 
             if (activeModes.Count == 0)
                 return ("Inativa", false);
@@ -924,7 +1375,7 @@ namespace Korvus
         private static bool IsRobRunHudEnabled() =>
             !Dictionary.toggleState.TryGetValue("ROB RUN HUD Overlay", out var val) || val == true;
 
-        private void SyncRobRunHudOverlay(RobRunSessionInfo info)
+        private void SyncRobRunHudOverlay(RobRunSessionInfo info, RobRunFarmSnapshot? farm)
         {
             bool enabled = IsRobRunHudEnabled();
             bool moveMode = _robRunHudOverlay?.IsMoveMode == true;
@@ -968,8 +1419,15 @@ namespace Korvus
                 _robRunHudOverlay.Show();
             }
 
-            var (aiText, aiPaused) = BuildHudAiStatus();
-            _robRunHudOverlay.UpdateHud(info, aiText, aiPaused);
+            var (aiText, aiPaused) = BuildHudAiStatus(info);
+
+            _rosterMonitor ??= new RobRunRosterMonitor(
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "RobRunHelper.exe"),
+                RobRunSessionMonitor.HistoryFilePath,
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "robrun_roster.json"));
+            _rosterMonitor.EnsureRunning();
+
+            _robRunHudOverlay.UpdateHud(info, farm, aiText, aiPaused, _rosterMonitor.Snapshot);
         }
 
         private void HudOverlaySessionButton_Click(object sender, RoutedEventArgs e)
@@ -1021,6 +1479,36 @@ namespace Korvus
                     bool next = !_robRunHudOverlay.IsMoveMode;
                     _robRunHudOverlay.SetMoveMode(next);
                     UpdateRobRunSessionFooter();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void FarmSessionButton_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (_robRunFarmWindow == null)
+                {
+                    _robRunFarmWindow = new Korvus.Visuality.RobRunFarmWindow(_robRunFarmTracker, UpdateRobRunSessionFooter)
+                    {
+                        Owner = this
+                    };
+                }
+
+                if (_robRunFarmWindow.IsVisible)
+                {
+                    _robRunFarmWindow.Hide();
+                }
+                else
+                {
+                    string activeRoom = _lastRobRunSession?.InRoom == true ? _lastRobRunSession.RoomId : "";
+                    var snap = _lastRobRunFarm ?? _robRunFarmTracker.Poll(string.IsNullOrEmpty(activeRoom) ? null : activeRoom);
+                    _robRunFarmWindow.UpdateSnapshot(snap, activeRoom);
+                    _robRunFarmWindow.Show();
+                    _robRunFarmWindow.Activate();
                 }
             }
             catch
@@ -1125,15 +1613,32 @@ namespace Korvus
                 return;
 
             _isShuttingDown = true;
+            _robRunGameRunning = false;
+            _hasFastCombatState = false;
             AIManager.ExternalAutoPause = false;
+            AIManager.ExternalUnfocusedPause = false;
+            AIManager.ExternalAbBenchmarkPause = false;
+            AIManager.ExternalCasinoPause = false;
+            AIManager.ExternalTriggerPause = false;
+            AIManager.ExternalRobRunFocused = false;
             _autoSaveTimer?.Stop();
             _robRunSessionTimer?.Stop();
+            _robRunFastCombatTimer?.Stop();
+            for (int i = 0; i < _ambientClocks.Count; i++)
+            {
+                try { _ambientClocks[i].Controller?.Stop(); } catch { }
+            }
+            _ambientClocks.Clear();
+            try { _robRunFarmWindow?.Close(); } catch { }
+            _robRunFarmWindow = null;
             try { _robRunHudOverlay?.Close(); } catch { }
             _robRunHudOverlay = null;
+            try { _rosterMonitor?.Dispose(); } catch { }
+            _rosterMonitor = null;
 
             if (_fileManager?.IsValueCreated == true)
             {
-                fileManager.InQuittingState = true;
+                fileManager.Dispose();
             }
 
             if (_menuControls["KorvusMenu"] is KorvusMenuControl korvusmenu)
@@ -1269,7 +1774,7 @@ namespace Korvus
                         break;
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
             }
         }
@@ -1312,7 +1817,7 @@ namespace Korvus
                 await SwitchToMenu(newMenuName);
                 _currentMenu = newMenuName;
             }
-            catch (Exception ex)
+            catch (Exception)
             {
             }
             finally
@@ -1402,9 +1907,12 @@ namespace Korvus
                 {
                     MouseManager.IsEMASmoothingEnabled = Dictionary.toggleState[title];
 
-                    if (Dictionary.toggleState[title] && uiManager.S_EMASmoothing != null)
+                    if (Dictionary.toggleState[title])
                     {
-                        MouseManager.smoothingFactor = uiManager.S_EMASmoothing.Slider.Value;
+                        if (uiManager.S_EMASmoothing is { } emaSlider)
+                        {
+                            MouseManager.smoothingFactor = emaSlider.Slider.Value;
+                        }
                     }
                 },
                 ["X Axis Percentage Adjustment"] = () => UpdateSliderVisibility(uiManager),
@@ -1420,7 +1928,7 @@ namespace Korvus
                 ["Auto Trigger"] = () =>
                 {
                     UpdateAimAssistSliderVisibility();
-                    if (!Dictionary.toggleState["Auto Trigger"])
+                    if (!Dictionary.toggleState["Auto Trigger"] && !Dictionary.toggleState["Spray Mode"])
                     {
                         MouseManager.ResetSprayState();
                     }
@@ -1438,19 +1946,19 @@ namespace Korvus
                             UpdateAimAssistSliderVisibility();
                             return;
                         }
-
-                        if (!Dictionary.toggleState["Auto Trigger"])
-                        {
-                            Dictionary.toggleState["Auto Trigger"] = true;
-                            if (uiManager.T_AutoTrigger != null)
-                                UpdateToggleUI(uiManager.T_AutoTrigger, true);
-                        }
                     }
                     else
                     {
                         MouseManager.ResetSprayState();
                     }
 
+                    UpdateAimAssistSliderVisibility();
+                },
+                ["Spray On-Target Gate"] = () => UpdateAimAssistSliderVisibility(),
+                ["Recoil Control (RCS)"] = () =>
+                {
+                    if (!AimSettings.RecoilControl)
+                        MouseManager.ResetRecoilState();
                     UpdateAimAssistSliderVisibility();
                 }
             };
@@ -1558,7 +2066,10 @@ namespace Korvus
             {
                 ["Model Switch Keybind"] = HandleModelSwitch,
                 ["Dynamic FOV Keybind"] = () => ApplyDynamicFOV(true),
-                ["Emergency Stop Keybind"] = HandleEmergencyStop
+                ["Emergency Stop Keybind"] = HandleEmergencyStop,
+                ["Save Miss Keybind"] = HandleSaveMissFrame,
+                ["Range Preset Keybind"] = HandleCycleRangePreset,
+                ["Casino AutoBet Stop Keybind"] = HandleCasinoAutoBetStopKey
             };
 
             handlers.GetValueOrDefault(bindingId)?.Invoke();
@@ -1619,24 +2130,82 @@ namespace Korvus
 
         private void AnimateFOVSize(double targetSize)
         {
+            double targetDipWidth = targetSize / DisplayManager.CurrentDpiScaleX;
+            double targetDipHeight = targetSize / DisplayManager.CurrentDpiScaleY;
             var duration = TimeSpan.FromMilliseconds(500);
-            Animator.WidthShift(duration, FOVWindow.Circle, FOVWindow.Circle.ActualWidth, targetSize);
-            Animator.HeightShift(duration, FOVWindow.Circle, FOVWindow.Circle.ActualHeight, targetSize);
-            Animator.WidthShift(duration, FOVWindow.RectangleShape, FOVWindow.RectangleShape.ActualWidth, targetSize);
-            Animator.HeightShift(duration, FOVWindow.RectangleShape, FOVWindow.RectangleShape.ActualHeight, targetSize);
+            Animator.WidthShift(duration, FOVWindow.Circle, FOVWindow.Circle.ActualWidth, targetDipWidth);
+            Animator.HeightShift(duration, FOVWindow.Circle, FOVWindow.Circle.ActualHeight, targetDipHeight);
+            Animator.WidthShift(duration, FOVWindow.RectangleShape, FOVWindow.RectangleShape.ActualWidth, targetDipWidth);
+            Animator.HeightShift(duration, FOVWindow.RectangleShape, FOVWindow.RectangleShape.ActualHeight, targetDipHeight);
+        }
+
+        private void HandleCycleRangePreset()
+        {
+            var next = WeaponProfileManager.CycleRangePreset();
+            var adj = WeaponProfileManager.GetRangeAdjustments(next);
+            string icon = next switch
+            {
+                CombatRangePreset.Cqb => "🎯",
+                CombatRangePreset.LongRange => "🔭",
+                _ => "⚖"
+            };
+            string msg = $"{icon} Preset: {adj.DisplayName}";
+            LogManager.Log(LogManager.LogLevel.Info, msg, true, 2200);
+            _robRunHudOverlay?.ShowFlashNotice(msg, 2.4);
+            UpdateRobRunSessionFooter();
+        }
+
+        private async void HandleSaveMissFrame()
+        {
+            if (_isSavingDiagnosticMiss || _isShuttingDown)
+                return;
+
+            var aiManager = FileManager.AIManager;
+            if (aiManager == null || !aiManager.IsLoaded)
+            {
+                LogManager.Log(LogManager.LogLevel.Warning, "[F11] Carregue um modelo ONNX antes de salvar falha de detecção.", true, 2500);
+                _robRunHudOverlay?.ShowFlashNotice("F11: carregue um modelo primeiro", 2.5);
+                return;
+            }
+
+            _isSavingDiagnosticMiss = true;
+            try
+            {
+                var (ok, summary, imagePath) = await aiManager.CaptureDiagnosticMissFrameAsync();
+                LogManager.Log(
+                    ok ? LogManager.LogLevel.Info : LogManager.LogLevel.Warning,
+                    ok ? $"[F11] {summary} ({imagePath})" : $"[F11] {summary}",
+                    true,
+                    3500);
+                _robRunHudOverlay?.ShowFlashNotice(ok ? $"📸 {summary}" : $"⚠ {summary}", 3.2);
+            }
+            finally
+            {
+                _isSavingDiagnosticMiss = false;
+            }
+        }
+
+        private void HandleCasinoAutoBetStopKey()
+        {
+            if (_menuControls.TryGetValue("CasinoMenu", out var casinoCtrl) && casinoCtrl is CasinoMenuControl casinoMenu)
+                casinoMenu.StopAutoBetByHotkey();
         }
 
         private void HandleEmergencyStop()
         {
-            var features = new[] { "Aim Assist", "Constant AI Tracking", "Auto Trigger" };
-            var toggles = new[] { uiManager.T_AimAligner, uiManager.T_ConstantAITracking, uiManager.T_AutoTrigger };
+            var features = new[] { "Aim Assist", "Constant AI Tracking", "Auto Trigger", "Spray Mode", "Auto Weapon Mode", "Recoil Control (RCS)" };
+            var toggles = new[] { uiManager.T_AimAligner, uiManager.T_ConstantAITracking, uiManager.T_AutoTrigger, uiManager.T_SprayMode, uiManager.T_AutoWeaponMode, uiManager.T_RecoilControl };
+            AIManager.ExternalTriggerPause = false;
+            _lastAppliedWeaponItem = "";
+            MouseManager.ResetRecoilState();
 
             for (int i = 0; i < features.Length; i++)
             {
                 Dictionary.toggleState[features[i]] = false;
-                if (toggles[i] != null)
-                    UpdateToggleUI(toggles[i], false);
+                if (toggles[i] is { } toggleControl)
+                    UpdateToggleUI(toggleControl, false);
             }
+            UpdateAimAssistSliderVisibility();
             MouseManager.EmergencyReleaseMouseButton();
             if (_menuControls.TryGetValue("CasinoMenu", out var casinoCtrl) && casinoCtrl is CasinoMenuControl casinoMenu)
                 casinoMenu.EmergencyDisableAutoBet();
@@ -1775,7 +2344,6 @@ namespace Korvus
                 uiManager.D_ArduinoComPort.DropdownBox.SelectedIndex = matchIdx;
             }
 
-            UpdatePredictionSliderVisibility();
             UpdateAimAssistSliderVisibility();
             UpdateAimConfigSliderVisibility();
         }
@@ -1836,6 +2404,13 @@ namespace Korvus
                 ("X Offset (Left/Right)", uiManager.S_XOffset, 0.0),
                 ("Auto Trigger Delay", uiManager.S_AutoTriggerDelay, 0.25),
                 ("Spray Click Delay", uiManager.S_SprayClickDelay, 0.05),
+                ("Spray Hold Grace", uiManager.S_SprayHoldGrace, 110.0),
+                ("Spray Gate Tolerance", uiManager.S_SprayGateTolerance, 0.75),
+                ("RCS Strength", uiManager.S_RecoilStrength, 100.0),
+                ("Aim Deadzone", uiManager.S_AimDeadzone, 4.0),
+                ("Micro Slowdown Radius", uiManager.S_MicroSlowdownRadius, 18.0),
+                ("Strafe Lead (ms)", uiManager.S_StrafeLeadMs, 0.0),
+                ("Capture Disk Quota (MB)", uiManager.S_CaptureDiskQuotaMb, 250.0),
                 ("AI Minimum Confidence", uiManager.S_AIMinimumConfidence, 50.0),
                 ("Kalman Lead Time", uiManager.S_KalmanLeadTime, 0.10),
                 ("WiseTheFox Lead Time", uiManager.S_WiseTheFoxLeadTime, 0.15),
@@ -1926,12 +2501,6 @@ namespace Korvus
                 }
                 uiManager.D_ArduinoComPort.DropdownBox.SelectedIndex = matchIdx;
             }
-
-            UpdatePredictionSliderVisibility();
-        }
-
-        public void UpdatePredictionSliderVisibility()
-        {
         }
 
         public void UpdateAimAssistSliderVisibility()
@@ -1945,6 +2514,12 @@ namespace Korvus
                     uiManager.S_AutoTriggerDelay.Visibility = Visibility.Collapsed;
                 if (uiManager.S_SprayClickDelay != null)
                     uiManager.S_SprayClickDelay.Visibility = Visibility.Collapsed;
+                if (uiManager.S_SprayHoldGrace != null)
+                    uiManager.S_SprayHoldGrace.Visibility = Visibility.Collapsed;
+                if (uiManager.S_SprayGateTolerance != null)
+                    uiManager.S_SprayGateTolerance.Visibility = Visibility.Collapsed;
+                if (uiManager.S_RecoilStrength != null)
+                    uiManager.S_RecoilStrength.Visibility = Visibility.Collapsed;
                 return;
             }
 
@@ -1960,9 +2535,28 @@ namespace Korvus
                     ? Visibility.Visible : Visibility.Collapsed;
             }
 
+            bool sprayOn = Dictionary.toggleState["Spray Mode"];
             if (uiManager.S_SprayClickDelay != null)
             {
-                uiManager.S_SprayClickDelay.Visibility = Dictionary.toggleState["Spray Mode"]
+                uiManager.S_SprayClickDelay.Visibility = sprayOn
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (uiManager.S_SprayHoldGrace != null)
+            {
+                uiManager.S_SprayHoldGrace.Visibility = sprayOn
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (uiManager.S_SprayGateTolerance != null)
+            {
+                uiManager.S_SprayGateTolerance.Visibility = (sprayOn && AimSettings.SprayOnTargetGate)
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (uiManager.S_RecoilStrength != null)
+            {
+                uiManager.S_RecoilStrength.Visibility = AimSettings.RecoilControl
                     ? Visibility.Visible : Visibility.Collapsed;
             }
         }
@@ -1975,6 +2569,9 @@ namespace Korvus
                 if (uiManager.S_YOffset != null) uiManager.S_YOffset.Visibility = Visibility.Collapsed;
                 if (uiManager.S_YOffsetPercent != null) uiManager.S_YOffsetPercent.Visibility = Visibility.Collapsed;
                 if (uiManager.S_XOffset != null) uiManager.S_XOffset.Visibility = Visibility.Collapsed;
+                if (uiManager.S_AimDeadzone != null) uiManager.S_AimDeadzone.Visibility = Visibility.Collapsed;
+                if (uiManager.S_MicroSlowdownRadius != null) uiManager.S_MicroSlowdownRadius.Visibility = Visibility.Collapsed;
+                if (uiManager.S_StrafeLeadMs != null) uiManager.S_StrafeLeadMs.Visibility = Visibility.Collapsed;
                 if (uiManager.D_ArduinoComPort != null) uiManager.D_ArduinoComPort.Visibility = Visibility.Collapsed;
                 return;
             }
@@ -1990,12 +2587,21 @@ namespace Korvus
             if (uiManager.S_XOffset != null)
                 uiManager.S_XOffset.Visibility = Visibility.Visible;
 
+            if (uiManager.S_AimDeadzone != null)
+                uiManager.S_AimDeadzone.Visibility = Visibility.Visible;
+
+            if (uiManager.S_MicroSlowdownRadius != null)
+                uiManager.S_MicroSlowdownRadius.Visibility = Visibility.Visible;
+
+            if (uiManager.S_StrafeLeadMs != null)
+                uiManager.S_StrafeLeadMs.Visibility = Visibility.Visible;
+
             bool isArduino = AimSettings.MouseMovementMethod == "Arduino";
             if (uiManager.D_ArduinoComPort != null)
                 uiManager.D_ArduinoComPort.Visibility = isArduino ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void ApplySliderValues((string key, ASlider? slider, double defaultValue)[] configs, Dictionary<string, dynamic> source)
+        private void ApplySliderValues((string key, ASlider? slider, double defaultValue)[] configs, IDictionary<string, dynamic> source)
         {
             foreach (var (key, slider, defaultValue) in configs)
             {
@@ -2010,7 +2616,7 @@ namespace Korvus
             }
         }
 
-        private void ApplyDropdownValues((string key, ADropdown? dropdown, Dictionary<string, int> mappings)[] configs, Dictionary<string, dynamic> source)
+        private void ApplyDropdownValues((string key, ADropdown? dropdown, Dictionary<string, int> mappings)[] configs, IDictionary<string, dynamic> source)
         {
             foreach (var (key, dropdown, mappings) in configs)
             {

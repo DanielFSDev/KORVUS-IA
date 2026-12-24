@@ -112,6 +112,15 @@
                 <TextBlock x:Name="NetworkText" Grid.Column="1" Text="—" Foreground="#B8FFFFFF" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.8" TextTrimming="CharacterEllipsis"/>
             </Grid>
 
+            <Grid x:Name="PlayersRow" Margin="0,0,0,1.5">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="44"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Jogadores" Foreground="#7AFFFFFF" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.8"/>
+                <TextBlock x:Name="PlayersText" Grid.Column="1" Text="—" Foreground="#D0FFFFFF" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.8" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            </Grid>
+
             <Grid x:Name="RoleRow" Margin="0,0,0,1.5">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="44"/>
@@ -148,7 +157,7 @@
                 <TextBlock x:Name="AiStatusText" Grid.Column="1" Text="—" Foreground="#B838BDF8" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.6" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             </Grid>
 
-            <!-- Temporary Flash Notice -->
+            <!-- Temporary Flash Notice (e.g., F11 miss frame saved) -->
             <Border x:Name="FlashNoticeBanner"
                     Visibility="Collapsed"
                     CornerRadius="4"
@@ -165,6 +174,32 @@
                            FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis"
                            HorizontalAlignment="Center"/>
+            </Border>
+
+            <!-- Separator + Farm/Timer Summary -->
+            <Border x:Name="FarmSection"
+                    Visibility="Collapsed"
+                    BorderBrush="#1FFFFFFF"
+                    BorderThickness="0,1,0,0"
+                    Margin="0,4,0,0"
+                    Padding="0,3,0,0">
+                <StackPanel>
+                    <TextBlock x:Name="FarmLineText"
+                               Text=""
+                               Foreground="#B84ADE80"
+                               FontFamily="{StaticResource Atkinson Hyperlegible}"
+                               FontSize="8.5"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="TimerLineText"
+                               Visibility="Collapsed"
+                               Text=""
+                               Foreground="#E6FBBF24"
+                               FontFamily="{StaticResource Atkinson Hyperlegible}"
+                               FontSize="8.5"
+                               FontWeight="SemiBold"
+                               Margin="0,1.5,0,0"
+                               TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
             </Border>
         </StackPanel>
     </Border>

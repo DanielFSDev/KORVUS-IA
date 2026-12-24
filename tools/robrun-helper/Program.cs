@@ -12,14 +12,34 @@ public static class Program
         WriteIndented = true
     };
 
+    private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory, "robrun_helper.log");
+    private static int _logLines;
+
+    internal static void LogLine(string message)
+    {
+        if (_logLines > 5000)
+            return;
+        _logLines++;
+        try
+        {
+            File.AppendAllText(LogPath, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+        }
+        catch
+        {
+            // logging best-effort
+        }
+    }
+
     public static int Main(string[] args)
     {
+        LogLine($"inicio args=[{string.Join(" | ", args)}] elevado={Environment.IsPrivilegedProcess}");
         try
         {
             return Run(args);
         }
         catch (Exception ex)
         {
+            LogLine($"[erro] {ex}");
             Console.Error.WriteLine($"[erro] {ex.Message}");
             return 1;
         }
@@ -32,6 +52,7 @@ public static class Program
         string? bindInterface = null;
         string? outputPath = null;
         string? roomFilter = null;
+        string? dumpPath = null;
         double? durationSeconds = null;
         bool json = false;
 
@@ -54,6 +75,9 @@ public static class Program
                 case "--out":
                     outputPath = Next();
                     break;
+                case "--dump":
+                    dumpPath = Next();
+                    break;
                 case "--room":
                     roomFilter = Next();
                     break;
@@ -75,7 +99,7 @@ public static class Program
         if (!string.IsNullOrEmpty(pcapPath))
             return ReplayPcap(pcapPath, roomFilter, json, outputPath);
 
-        return RunLive(sessionFile, bindInterface, durationSeconds, json, outputPath);
+        return RunLive(sessionFile, bindInterface, durationSeconds, json, outputPath, dumpPath);
     }
 
     private static int ReplayPcap(string pcapPath, string? roomFilter, bool json, string? outputPath)
@@ -166,11 +190,12 @@ public static class Program
         return 0;
     }
 
-    private static int RunLive(string? sessionFile, string? bindInterface, double? durationSeconds, bool json, string? outputPath)
+    private static int RunLive(string? sessionFile, string? bindInterface, double? durationSeconds, bool json, string? outputPath, string? dumpPath = null)
     {
         var watcher = new SessionFileWatcher(sessionFile);
         if (!watcher.HasFile)
-            throw new InvalidOperationException("robrun_sessions.json nao encontrado. Use --session-file <caminho>.");
+            throw new InvalidOperationException($"robrun_sessions.json nao encontrado em {watcher.FilePath}. Use --session-file <caminho>.");
+        LogLine($"session-file ok: {watcher.FilePath}");
 
         var parser = new GameProtocolParser();
         var outputLock = new object();
@@ -185,6 +210,7 @@ public static class Program
                 Console.WriteLine(JsonSerializer.Serialize(new { at = DateTime.UtcNow.ToLocalTime(), kind = ev.Kind, ev.Players, ev.SnapshotPlayers, ev.JoinedSinceSnapshot, ev.PlayerId, ev.Detail }));
             else
                 Console.WriteLine($"{DateTime.UtcNow.ToLocalTime():HH:mm:ss} {line}");
+            LogLine($"evento {line}");
             WriteState(outputPath, parser, outputLock);
         }
 
@@ -206,48 +232,96 @@ public static class Program
             if (!string.Equals(packet.Source.ToString(), serverIp, StringComparison.Ordinal))
                 return;
 
+            DumpPacket(packet, dumpPath);
             parser.FeedPacket(packet.Timestamp, packet.Source.ToString(), packet.SourcePort, packet.Destination.ToString(), packet.DestinationPort, packet.Payload);
         });
 
         sniffer.Start();
+        LogLine($"sniffer ok: {string.Join(", ", sniffer.LocalAddresses)}");
         Console.Error.WriteLine($"Capturando em: {string.Join(", ", sniffer.LocalAddresses)}");
 
         bool first = true;
         while (true)
         {
-            ActiveSession? session = watcher.ReadCurrent();
-            if (session == null)
+            try
             {
-                if (active != null)
+                ActiveSession? session = watcher.ReadCurrent();
+                if (session == null)
                 {
-                    active = null;
-                    parser.ResetSession();
-                    if (!json)
-                        Console.WriteLine($"{DateTime.UtcNow.ToLocalTime():HH:mm:ss} sessao encerrada");
+                    if (active != null)
+                    {
+                        active = null;
+                        parser.ResetSession();
+                        LogLine("sessao encerrada");
+                        if (!json)
+                            Console.WriteLine($"{DateTime.UtcNow.ToLocalTime():HH:mm:ss} sessao encerrada");
+                    }
                 }
-            }
-            else if (first || active == null || active.RoomId != session.RoomId || active.Endpoint != session.Endpoint)
-            {
-                first = false;
-                active = session;
-                string serverIp = session.Endpoint.Contains(':')
-                    ? session.Endpoint[..session.Endpoint.LastIndexOf(':')]
-                    : session.Endpoint;
-                parser.SetSession(session.RoomId, serverIp);
-                if (!json)
-                    Console.WriteLine($"{DateTime.UtcNow.ToLocalTime():HH:mm:ss} sala={session.RoomId} endpoint={session.Endpoint} nodo={session.NodeName}");
+                else if (first || active == null || active.RoomId != session.RoomId || active.Endpoint != session.Endpoint)
+                {
+                    first = false;
+                    active = session;
+                    string serverIp = session.Endpoint.Contains(':')
+                        ? session.Endpoint[..session.Endpoint.LastIndexOf(':')]
+                        : session.Endpoint;
+                    parser.SetSession(session.RoomId, serverIp);
+                    LogLine($"sala={session.RoomId} endpoint={session.Endpoint}");
+                    if (!json)
+                        Console.WriteLine($"{DateTime.UtcNow.ToLocalTime():HH:mm:ss} sala={session.RoomId} endpoint={session.Endpoint} nodo={session.NodeName}");
+                    WriteState(outputPath, parser, outputLock);
+                }
+
                 WriteState(outputPath, parser, outputLock);
+
+                if (durationSeconds.HasValue && (DateTime.Now - startedAt).TotalSeconds >= durationSeconds.Value)
+                    break;
+
+                Thread.Sleep(500);
             }
-
-            WriteState(outputPath, parser, outputLock);
-
-            if (durationSeconds.HasValue && (DateTime.Now - startedAt).TotalSeconds >= durationSeconds.Value)
-                break;
-
-            Thread.Sleep(500);
+            catch (Exception ex)
+            {
+                LogLine($"[loop erro] {ex}");
+                Thread.Sleep(1000);
+            }
         }
 
         return 0;
+    }
+
+    private static FileStream? _dumpStream;
+    private static string? _dumpPath;
+    private static readonly object DumpLock = new();
+
+    private static void DumpPacket(CapturedUdpPacket packet, string? dumpPath)
+    {
+        if (string.IsNullOrEmpty(dumpPath))
+            return;
+
+        lock (DumpLock)
+        {
+            try
+            {
+                if (_dumpStream == null || _dumpPath != dumpPath)
+                {
+                    _dumpStream?.Dispose();
+                    _dumpStream = new FileStream(dumpPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+                    _dumpPath = dumpPath;
+                }
+
+                Span<byte> header = stackalloc byte[16];
+                long ticks = packet.Timestamp.Ticks;
+                BitConverter.TryWriteBytes(header.Slice(0, 8), ticks);
+                BitConverter.TryWriteBytes(header.Slice(8, 4), packet.SourcePort);
+                BitConverter.TryWriteBytes(header.Slice(12, 4), packet.Payload.Length);
+                _dumpStream.Write(header);
+                _dumpStream.Write(packet.Payload);
+                _dumpStream.Flush(flushToDisk: false);
+            }
+            catch
+            {
+                // dump best-effort
+            }
+        }
     }
 
     private static void WriteState(string? outputPath, GameProtocolParser parser, object outputLock)

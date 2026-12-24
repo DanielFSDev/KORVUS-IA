@@ -59,6 +59,8 @@ namespace Korvus.Visuality
         private static readonly Brush RoleCopBrush = Freeze(Color.FromRgb(0x38, 0xBD, 0xF8));
         private static readonly Brush RoleSettlerBrush = Freeze(Color.FromRgb(0xC0, 0x84, 0xFC));
         private static readonly Brush MutedTextBrush = Freeze(Color.FromArgb(0xA6, 0xFF, 0xFF, 0xFF));
+        private static readonly Brush TimerReadyBrush = Freeze(Color.FromRgb(0x4A, 0xDE, 0x80));
+        private static readonly Brush TimerActiveBrush = Freeze(Color.FromRgb(0xFB, 0xBF, 0x24));
         private static readonly Brush WeaponAutoBrush = Freeze(Color.FromRgb(0x4A, 0xDE, 0x80));
         private static readonly Brush WeaponSemiBrush = Freeze(Color.FromRgb(0xFB, 0xBF, 0x24));
         private static readonly Brush WeaponConsumableBrush = Freeze(Color.FromRgb(0xC0, 0x84, 0xFC));
@@ -167,21 +169,40 @@ namespace Korvus.Visuality
 
         private (double leftDip, double topDip, double widthDip, double heightDip) GetActiveMonitorDipBounds()
         {
-            double scaleX = 1.0;
-            double scaleY = 1.0;
-            var source = PresentationSource.FromVisual(this);
-            if (source?.CompositionTarget != null)
+            double dpiScaleX = DisplayManager.CurrentDpiScaleX;
+            double dpiScaleY = DisplayManager.CurrentDpiScaleY;
+
+            if (dpiScaleX <= 0.1 || dpiScaleY <= 0.1)
             {
-                var m = source.CompositionTarget.TransformFromDevice;
-                if (m.M11 > 0) scaleX = m.M11;
-                if (m.M22 > 0) scaleY = m.M22;
+                dpiScaleX = 1.0;
+                dpiScaleY = 1.0;
+                var source = PresentationSource.FromVisual(this);
+                if (source?.CompositionTarget != null)
+                {
+                    var m = source.CompositionTarget.TransformToDevice;
+                    if (m.M11 > 0.1) dpiScaleX = m.M11;
+                    if (m.M22 > 0.1) dpiScaleY = m.M22;
+                }
             }
 
-            double screenLeftDip = DisplayManager.ScreenWidth > 0 ? DisplayManager.ScreenLeft * scaleX : 0.0;
-            double screenTopDip = DisplayManager.ScreenHeight > 0 ? DisplayManager.ScreenTop * scaleY : 0.0;
-            double screenWidthDip = DisplayManager.ScreenWidth > 0 ? DisplayManager.ScreenWidth * scaleX : SystemParameters.PrimaryScreenWidth;
-            double screenHeightDip = DisplayManager.ScreenHeight > 0 ? DisplayManager.ScreenHeight * scaleY : SystemParameters.PrimaryScreenHeight;
-            return (screenLeftDip, screenTopDip, screenWidthDip, screenHeightDip);
+            if (DisplayManager.ScreenWidth > 0 && DisplayManager.ScreenHeight > 0)
+            {
+                return DisplayScaleMath.PhysicalBoundsToDip(
+                    DisplayManager.ScreenLeft,
+                    DisplayManager.ScreenTop,
+                    DisplayManager.ScreenWidth,
+                    DisplayManager.ScreenHeight,
+                    dpiScaleX,
+                    dpiScaleY);
+            }
+
+            return (0.0, 0.0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        }
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            ApplySavedOrDefaultPosition();
         }
 
         public void ApplySavedOrDefaultPosition()
@@ -243,7 +264,7 @@ namespace Korvus.Visuality
             }
         }
 
-        internal void UpdateHud(RobRunSessionInfo info, string aiStatusText, bool aiPaused)
+        internal void UpdateHud(RobRunSessionInfo info, RobRunFarmSnapshot? farm, string aiStatusText, bool aiPaused, RobRunRosterSnapshot? roster = null)
         {
             if (!IsVisible)
                 return;
@@ -384,6 +405,23 @@ namespace Korvus.Visuality
                 PoliceText.Foreground = MutedTextBrush;
             }
 
+            // Players roster row (RobRunHelper sniff)
+            if (!info.InRoom || roster == null || !string.Equals(roster.RoomId, info.RoomId, StringComparison.Ordinal))
+            {
+                PlayersText.Text = "—";
+                PlayersText.Foreground = MutedTextBrush;
+            }
+            else if (roster.HasSnapshot)
+            {
+                PlayersText.Text = $"{roster.Players} na sala";
+                PlayersText.Foreground = Brushes.White;
+            }
+            else
+            {
+                PlayersText.Text = $"≥ {roster.Players} vistos";
+                PlayersText.Foreground = MutedTextBrush;
+            }
+
             // Held weapon/item row
             string itemDisplay = info.CurrentItemDisplay;
             if (!info.InRoom || string.IsNullOrEmpty(itemDisplay))
@@ -425,6 +463,46 @@ namespace Korvus.Visuality
             else
             {
                 FlashNoticeBanner.Visibility = Visibility.Collapsed;
+            }
+
+            // Farm / Timer footer
+            DateTime now = DateTime.Now;
+            var nextTimer = farm?.NextUrgentTimer(now);
+            bool hasFarm = farm != null && (farm.CurrentRoomLoots > 0 || farm.TotalFarmActions > 0);
+            bool hasTimer = nextTimer != null;
+
+            if (hasFarm || hasTimer)
+            {
+                FarmSection.Visibility = Visibility.Visible;
+                if (hasFarm)
+                {
+                    FarmLineText.Text = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Farm sala: {farm!.CurrentRoomLoots} • Total: {farm.TotalFarmActions} ({farm.LootsPerHour:F1}/h)");
+                    FarmLineText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    FarmLineText.Visibility = Visibility.Collapsed;
+                }
+
+                if (hasTimer)
+                {
+                    bool finished = nextTimer!.IsFinished(now);
+                    TimerLineText.Text = finished
+                        ? $"⏰ {nextTimer.Name}: PRONTO!"
+                        : $"⏰ {nextTimer.Name}: {RobRunSessionFormat.FormatDuration(nextTimer.GetRemaining(now))}";
+                    TimerLineText.Foreground = finished ? TimerReadyBrush : TimerActiveBrush;
+                    TimerLineText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    TimerLineText.Visibility = Visibility.Collapsed;
+                }
+            }
+            else
+            {
+                FarmSection.Visibility = Visibility.Collapsed;
             }
         }
 

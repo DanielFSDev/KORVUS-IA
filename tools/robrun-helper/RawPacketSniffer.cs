@@ -46,6 +46,7 @@ public sealed class RawPacketSniffer : IDisposable
             catch (Exception ex)
             {
                 lastError = ex;
+                Program.LogLine($"bind {address} falhou: {ex.Message}");
             }
         }
 

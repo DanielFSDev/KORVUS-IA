@@ -48,7 +48,6 @@
     <FileVersion>1.0.0</FileVersion>
     <PublishSingleFile>false</PublishSingleFile>
     <SelfContained>false</SelfContained>
-    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
 
     <Engine Condition="'$(Engine)'==''">DirectML</Engine>
     <DefineConstants Condition="'$(Engine)'=='TensorRT'">$(DefineConstants);ENGINE_TENSORRT</DefineConstants>
@@ -57,12 +56,12 @@
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <Optimize>False</Optimize>
-    <DebugType>none</DebugType>
+    <DebugType>portable</DebugType>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Optimize>False</Optimize>
-    <DebugType>none</DebugType>
+    <DebugType>portable</DebugType>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
@@ -72,6 +71,10 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <DebugType>none</DebugType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Korvus.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Include="..\..\.editorconfig" Link=".editorconfig" />
@@ -93,8 +96,6 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
     <PackageReference Include="System.Management" Version="10.0.2" />
-    <PackageReference Include="System.Net.Http" Version="4.3.4" />
-    <PackageReference Include="System.Text.RegularExpressions" Version="4.3.1" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.2" />
     <PackageReference Include="Vortice.DirectX" Version="3.8.2" />
     <PackageReference Include="Vortice.DXGI" Version="3.8.2" />
@@ -163,6 +164,10 @@
 	  </None>
 	</ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\tools\robrun-helper\RobRunHelper.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
   <Target Name="CopyModels" AfterTargets="Build">
     <ItemGroup>
       <ModelFiles Include="$(MSBuildThisFileDirectory)..\..\models\*.onnx" />
@@ -170,6 +175,13 @@
     </ItemGroup>
     <Copy SourceFiles="@(ModelFiles)" DestinationFolder="$(OutDir)bin\models" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(CasinoModelFiles)" DestinationFolder="$(OutDir)bin\models\casino" SkipUnchangedFiles="true" Condition="'@(CasinoModelFiles)' != ''" />
+  </Target>
+
+  <Target Name="CopyRobRunHelper" AfterTargets="Build">
+    <ItemGroup>
+      <RobRunHelperFiles Include="$(MSBuildThisFileDirectory)..\..\tools\robrun-helper\bin\$(Configuration)\net8.0-windows\RobRunHelper.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(RobRunHelperFiles)" DestinationFolder="$(OutDir)" />
   </Target>
 
 </Project>

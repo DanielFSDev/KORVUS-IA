@@ -67,6 +67,7 @@ public sealed class GameProtocolParser
                     byte[] message = assembly.Data;
                     _assemblies.Remove(key);
                     List<string> ids = ExtractEosIds(message);
+                    Program.LogLine($"frag completa type={header.Type:X4} total={header.Total} ids={ids.Count}");
                     if (ids.Count >= 2)
                         rosterEvent = _roster.ApplySnapshot(ids, timestamp);
                     else if (ids.Count == 1)
@@ -81,6 +82,9 @@ public sealed class GameProtocolParser
                 List<string> ids = ExtractEosIds(payload);
                 if (ids.Count == 0)
                     return;
+
+                if (ids.Count >= 2)
+                    Program.LogLine($"msg unica ids={ids.Count} len={payload.Length}");
 
                 EnsureEndpoint(sourceIp);
                 rosterEvent = ids.Count >= 2
