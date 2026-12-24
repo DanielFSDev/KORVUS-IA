@@ -8,16 +8,21 @@ using System.Windows.Controls;
 
 namespace Other
 {
-    internal class FileManager
+    internal class FileManager : IDisposable
     {
         public FileSystemWatcher? ModelFileWatcher;
         public FileSystemWatcher? ConfigFileWatcher;
+        private bool _disposed;
 
         private ListBox ModelListBox;
         private Label SelectedModelNotifier;
 
         private ListBox ConfigListBox;
         private Label SelectedConfigNotifier;
+        private bool _refreshingConfigList;
+
+        // O salvamento automático grava neste arquivo; ele nunca deve recarregar a si mesmo.
+        private const string AutoSaveConfigName = "Default.cfg";
 
         public bool InQuittingState = false;
 
@@ -104,28 +109,60 @@ namespace Other
 
         public static bool CurrentlyLoadingModel = false;
 
+        internal static string? ResolveModelPath(string? modelName, string? modelsDirectory = null)
+        {
+            if (string.IsNullOrWhiteSpace(modelName))
+                return null;
+
+            string trimmed = modelName.Trim();
+            if (string.Equals(trimmed, "N/A", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (Path.IsPathRooted(trimmed))
+                return File.Exists(trimmed) ? trimmed : null;
+
+            string safeFileName = Path.GetFileName(trimmed);
+            if (string.IsNullOrEmpty(safeFileName) || !string.Equals(safeFileName, trimmed, StringComparison.Ordinal))
+                return null;
+
+            string modelsDir = string.IsNullOrWhiteSpace(modelsDirectory)
+                ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "models")
+                : modelsDirectory;
+
+            string ext = Path.GetExtension(safeFileName);
+            if (!string.IsNullOrEmpty(ext))
+            {
+                string exactPath = Path.Combine(modelsDir, safeFileName);
+                if (File.Exists(exactPath))
+                    return exactPath;
+            }
+
+            string baseName = Path.GetFileNameWithoutExtension(safeFileName);
+            string[] candidates =
+            {
+                Path.Combine(modelsDir, baseName + ".korvusmodel"),
+                Path.Combine(modelsDir, baseName + ".onnx"),
+                Path.Combine(modelsDir, baseName + ".zyrexmodel"),
+                Path.Combine(modelsDir, safeFileName)
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+
+            return null;
+        }
+
         private async void ModelListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (ModelListBox.SelectedItem == null) return;
 
             string selectedModel = ModelListBox.SelectedItem.ToString()!;
 
-            string modelsDir = "bin/models";
-            string korvusModelPath = Path.Combine(modelsDir, selectedModel + ".korvusmodel");
-            string onnxModelPath = Path.Combine(modelsDir, selectedModel + ".onnx");
-            string zyrexModelPath = Path.Combine(modelsDir, selectedModel + ".zyrexmodel");
-            string onnxWithExtPath = Path.Combine(modelsDir, selectedModel);
-
-            string modelPath;
-            if (File.Exists(korvusModelPath))
-                modelPath = korvusModelPath;
-            else if (File.Exists(onnxModelPath))
-                modelPath = onnxModelPath;
-            else if (File.Exists(zyrexModelPath))
-                modelPath = zyrexModelPath;
-            else if (File.Exists(onnxWithExtPath))
-                modelPath = onnxWithExtPath;
-            else
+            string? modelPath = ResolveModelPath(selectedModel);
+            if (modelPath == null)
             {
                 LogManager.Log(LogManager.LogLevel.Error, $"Arquivo do modelo não encontrado: {selectedModel}", true, 5000);
                 return;
@@ -141,7 +178,7 @@ namespace Other
             AIManager? loadedManager = null;
             bool notifyModelLoaded = false;
 
-            var toggleKeys = new[] { "Aim Assist", "Constant AI Tracking", "Auto Trigger", "Show Detected Player", "Show AI Confidence", "Show Tracers" };
+            var toggleKeys = new[] { "Aim Assist", "Constant AI Tracking", "Auto Trigger", "Spray Mode", "Show Detected Player", "Show AI Confidence", "Show Tracers" };
             var originalToggleStates = new Dictionary<string, dynamic>();
 
             try
@@ -236,22 +273,11 @@ namespace Other
 
         private async Task<bool> RestorePreviousModelAsync(string previousModel)
         {
-            if (previousModel == "N/A")
+            string? previousModelPath = ResolveModelPath(previousModel);
+            if (previousModelPath == null)
                 return false;
 
-            string baseModel = System.IO.Path.GetFileNameWithoutExtension(previousModel);
-            string modelsDir = "bin/models";
-            string korvusPath = Path.Combine(modelsDir, baseModel + ".korvusmodel");
-            string onnxPath = Path.Combine(modelsDir, baseModel + ".onnx");
-            string zyrexPath = Path.Combine(modelsDir, baseModel + ".zyrexmodel");
-            string fallback = Path.Combine(modelsDir, previousModel);
-
-            string previousModelPath;
-            if (File.Exists(korvusPath)) previousModelPath = korvusPath;
-            else if (File.Exists(onnxPath)) previousModelPath = onnxPath;
-            else if (File.Exists(zyrexPath)) previousModelPath = zyrexPath;
-            else if (File.Exists(fallback)) previousModelPath = fallback;
-            else return false;
+            string baseModel = Path.GetFileNameWithoutExtension(previousModelPath);
 
             AIManager? restoredManager = await CreateLoadedManagerAsync(previousModelPath);
             if (restoredManager == null)
@@ -297,18 +323,39 @@ namespace Other
 
         private void ConfigListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (ConfigListBox.SelectedItem == null) return;
-            string selectedConfig = ConfigListBox.SelectedItem.ToString()!;
+            if (_refreshingConfigList || ConfigListBox.SelectedItem == null) return;
+            LoadSelectedConfig(ConfigListBox.SelectedItem.ToString()!);
+        }
 
+        private void LoadSelectedConfig(string selectedConfig)
+        {
             string configPath = Path.Combine("bin/configs", selectedConfig);
-            Dictionary.lastLoadedConfig = selectedConfig;
+            var previousSettings = new Dictionary<string, dynamic>(Dictionary.sliderSettings.ToArray());
 
             Korvus.MainWindow.ApplyConfigLoadDefaults(Dictionary.sliderSettings);
-            SaveDictionary.LoadJSON(Dictionary.sliderSettings, configPath);
+            if (!SaveDictionary.LoadJSON(Dictionary.sliderSettings, configPath))
+            {
+                foreach (var (key, value) in previousSettings)
+                    Dictionary.sliderSettings[key] = value;
+
+                SelectedConfigNotifier.Content = "Config com erro: " + selectedConfig;
+                return;
+            }
+
+            Dictionary.lastLoadedConfig = selectedConfig;
             PropertyChanger.PostNewConfig(configPath, true);
 
             SelectedConfigNotifier.Content = "Config Carregada: " + selectedConfig;
         }
+
+        /// <summary>
+        /// Atualizar a lista não recarrega a config selecionada, a não ser que o próprio arquivo dela tenha mudado.
+        /// </summary>
+        internal static bool ShouldReloadSelectedConfig(string? selectedConfig, string? changedFile, WatcherChangeTypes change) =>
+            !string.IsNullOrEmpty(selectedConfig) &&
+            change != WatcherChangeTypes.Deleted &&
+            string.Equals(selectedConfig, changedFile, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(selectedConfig, AutoSaveConfigName, StringComparison.OrdinalIgnoreCase);
 
         public void InitializeFileWatchers()
         {
@@ -391,53 +438,77 @@ namespace Other
             });
         }
 
-        public void LoadModelsIntoListBox(object? sender, FileSystemEventArgs? e)
+        private void RunOnUiThread(Action action)
         {
-            if (!InQuittingState)
+            if (InQuittingState || _disposed)
+                return;
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is not { HasShutdownStarted: false, HasShutdownFinished: false })
+                return;
+
+            if (dispatcher.CheckAccess())
             {
-                Application.Current.Dispatcher.Invoke(() =>
+                action();
+            }
+            else
+            {
+                dispatcher.BeginInvoke(() =>
                 {
-
-                    var modelFiles = Directory.GetFiles("bin/models")
-                        .Where(f => f.EndsWith(".korvusmodel", StringComparison.OrdinalIgnoreCase)
-                                 || f.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase)
-                                 || f.EndsWith(".zyrexmodel", StringComparison.OrdinalIgnoreCase))
-                        .ToArray();
-
-                    ModelListBox.Items.Clear();
-
-                    var seenDisplayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (string filePath in modelFiles)
+                    if (!InQuittingState && !_disposed)
                     {
-                        string displayName = Path.GetFileNameWithoutExtension(filePath);
-                        if (seenDisplayNames.Add(displayName))
-                        {
-                            ModelListBox.Items.Add(displayName);
-                        }
-                    }
-
-                    if (ModelListBox.Items.Count > 0)
-                    {
-                        string? lastLoadedModel = Dictionary.lastLoadedModel;
-
-                        string lastBase = Path.GetFileNameWithoutExtension(lastLoadedModel ?? string.Empty);
-                        if (lastLoadedModel != "N/A" && ModelListBox.Items.Contains(lastBase))
-                        {
-                            ModelListBox.SelectedItem = lastBase;
-                        }
-                        SelectedModelNotifier.Content = $"Modelo Carregado: {lastLoadedModel}";
+                        action();
                     }
                 });
             }
         }
 
+        public void LoadModelsIntoListBox(object? sender, FileSystemEventArgs? e)
+        {
+            RunOnUiThread(() =>
+            {
+                var modelFiles = Directory.GetFiles("bin/models")
+                    .Where(f => f.EndsWith(".korvusmodel", StringComparison.OrdinalIgnoreCase)
+                             || f.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase)
+                             || f.EndsWith(".zyrexmodel", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+
+                ModelListBox.Items.Clear();
+
+                var seenDisplayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string filePath in modelFiles)
+                {
+                    string displayName = Path.GetFileNameWithoutExtension(filePath);
+                    if (seenDisplayNames.Add(displayName))
+                    {
+                        ModelListBox.Items.Add(displayName);
+                    }
+                }
+
+                if (ModelListBox.Items.Count > 0)
+                {
+                    string? lastLoadedModel = Dictionary.lastLoadedModel;
+
+                    string lastBase = Path.GetFileNameWithoutExtension(lastLoadedModel ?? string.Empty);
+                    if (lastLoadedModel != "N/A" && ModelListBox.Items.Contains(lastBase))
+                    {
+                        ModelListBox.SelectedItem = lastBase;
+                    }
+                    SelectedModelNotifier.Content = $"Modelo Carregado: {lastLoadedModel}";
+                }
+            });
+        }
+
         public void LoadConfigsIntoListBox(object? sender, FileSystemEventArgs? e)
         {
-            if (!InQuittingState)
+            RunOnUiThread(() =>
             {
-                Application.Current.Dispatcher.Invoke(() =>
+                string[] configFiles = Directory.GetFiles("bin/configs", "*.cfg");
+                string? lastLoadedConfig = Dictionary.lastLoadedConfig;
+
+                _refreshingConfigList = true;
+                try
                 {
-                    string[] configFiles = Directory.GetFiles("bin/configs", "*.cfg");
                     ConfigListBox.Items.Clear();
 
                     foreach (string filePath in configFiles)
@@ -447,12 +518,62 @@ namespace Other
 
                     if (ConfigListBox.Items.Count > 0)
                     {
-                        string? lastLoadedConfig = Dictionary.lastLoadedConfig;
                         if (lastLoadedConfig != "N/A" && ConfigListBox.Items.Contains(lastLoadedConfig)) { ConfigListBox.SelectedItem = lastLoadedConfig; }
 
                         SelectedConfigNotifier.Content = "Config Carregada: " + lastLoadedConfig;
                     }
-                });
+                }
+                finally
+                {
+                    _refreshingConfigList = false;
+                }
+
+                if (e != null && ConfigListBox.SelectedItem != null &&
+                    ShouldReloadSelectedConfig(lastLoadedConfig, e.Name, e.ChangeType))
+                {
+                    LoadSelectedConfig(lastLoadedConfig!);
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            InQuittingState = true;
+
+            DisposeWatcher(ref ModelFileWatcher, LoadModelsIntoListBox, LoadModelsIntoListBox);
+            DisposeWatcher(ref ConfigFileWatcher, LoadConfigsIntoListBox, LoadConfigsIntoListBox);
+
+            ModelListBox.SelectionChanged -= ModelListBox_SelectionChanged;
+            ConfigListBox.SelectionChanged -= ConfigListBox_SelectionChanged;
+        }
+
+        private static void DisposeWatcher(
+            ref FileSystemWatcher? watcher,
+            FileSystemEventHandler handler,
+            RenamedEventHandler renamedHandler)
+        {
+            if (watcher == null)
+                return;
+
+            try
+            {
+                watcher.EnableRaisingEvents = false;
+                watcher.Changed -= handler;
+                watcher.Created -= handler;
+                watcher.Deleted -= handler;
+                watcher.Renamed -= renamedHandler;
+                watcher.Dispose();
+            }
+            catch
+            {
+            }
+            finally
+            {
+                watcher = null;
             }
         }
 

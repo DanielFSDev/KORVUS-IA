@@ -25,19 +25,27 @@ namespace Korvus.AILogic
         private static SessionOptions CreateDefaultOptions(bool useAccelerator)
         {
             int processorCount = Environment.ProcessorCount;
+            bool isDirectMl = useAccelerator && BuildEngine == AIEngine.DirectML;
+            bool isTensorRt = useAccelerator && BuildEngine == AIEngine.TensorRT;
 
-            bool acceleratedGraph = useAccelerator && BuildEngine != AIEngine.DirectML;
+            // DirectML requires EnableMemoryPattern = false and Sequential execution per ORT docs,
+            // and low CPU intra-op threads to prevent waking all cores on every frame for small CPU fallback ops.
+            int intraThreads = isTensorRt
+                ? 1
+                : isDirectMl
+                    ? Math.Min(2, Math.Max(1, processorCount / 4))
+                    : Math.Max(1, processorCount - 1);
 
             var sessionOptions = new SessionOptions
             {
                 EnableCpuMemArena = true,
-                EnableMemoryPattern = true,
-                GraphOptimizationLevel = acceleratedGraph
+                EnableMemoryPattern = !isDirectMl,
+                GraphOptimizationLevel = isTensorRt
                     ? GraphOptimizationLevel.ORT_DISABLE_ALL
                     : GraphOptimizationLevel.ORT_ENABLE_ALL,
                 ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
                 InterOpNumThreads = 1,
-                IntraOpNumThreads = acceleratedGraph ? 1 : Math.Max(1, processorCount - 1)
+                IntraOpNumThreads = intraThreads
             };
 
             sessionOptions.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");

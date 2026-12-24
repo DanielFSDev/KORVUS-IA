@@ -47,6 +47,12 @@ namespace Visuality
         private SolidColorBrush _secondaryBorderBrush;
         private SolidColorBrush _secondaryFillBrush;
         private SolidColorBrush _labelBackgroundBrush;
+        private static readonly SolidColorBrush ConfHighBorderBrush = CreateFrozenBrush(Color.FromArgb(0xEE, 0x22, 0xC5, 0x5E));
+        private static readonly SolidColorBrush ConfHighFillBrush = CreateFrozenBrush(Color.FromArgb(0x22, 0x22, 0xC5, 0x5E));
+        private static readonly SolidColorBrush ConfMedBorderBrush = CreateFrozenBrush(Color.FromArgb(0xEE, 0xF5, 0x9E, 0x0B));
+        private static readonly SolidColorBrush ConfMedFillBrush = CreateFrozenBrush(Color.FromArgb(0x22, 0xF5, 0x9E, 0x0B));
+        private static readonly SolidColorBrush ConfLowBorderBrush = CreateFrozenBrush(Color.FromArgb(0xEE, 0xEF, 0x44, 0x44));
+        private static readonly SolidColorBrush ConfLowFillBrush = CreateFrozenBrush(Color.FromArgb(0x22, 0xEF, 0x44, 0x44));
         private double _fontSize = 12;
         private double _cornerRadius = 2;
         private double _borderThickness = 1.5;
@@ -96,15 +102,16 @@ namespace Visuality
 
         private void OnDisplayChanged(object? sender, DisplayChangedEventArgs e)
         {
-
-            Application.Current.Dispatcher.Invoke(() =>
-            {
-                ForceReposition();
-            });
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null) return;
+            dispatcher.BeginInvoke(ForceReposition);
         }
 
         private (double scaleX, double scaleY) GetDpiScale()
         {
+            if (DisplayManager.CurrentDpiScaleX > 0.1 && DisplayManager.CurrentDpiScaleY > 0.1)
+                return (DisplayManager.CurrentDpiScaleX, DisplayManager.CurrentDpiScaleY);
+
             try
             {
                 var dpi = VisualTreeHelper.GetDpi(this);
@@ -118,6 +125,15 @@ namespace Visuality
             double sx = WinAPICaller.scalingFactorX > 0 ? WinAPICaller.scalingFactorX : 1.0;
             double sy = WinAPICaller.scalingFactorY > 0 ? WinAPICaller.scalingFactorY : 1.0;
             return (sx, sy);
+        }
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            if (_isInitialized)
+            {
+                ForceReposition();
+            }
         }
 
         public void ForceReposition()
@@ -224,7 +240,8 @@ namespace Visuality
             bool showConfidence,
             bool showTracers,
             string tracerPosition,
-            double overlayOpacity)
+            double overlayOpacity,
+            bool dynamicConfidenceColors = false)
         {
             if (!IsVisible)
             {
@@ -261,10 +278,36 @@ namespace Visuality
                 double width = Math.Max(4.0, det.ScreenRect.Width / scaleX);
                 double height = Math.Max(4.0, det.ScreenRect.Height / scaleY);
 
+                SolidColorBrush borderBrush;
+                SolidColorBrush fillBrush;
+                if (dynamicConfidenceColors)
+                {
+                    if (det.Confidence >= 0.75f)
+                    {
+                        borderBrush = ConfHighBorderBrush;
+                        fillBrush = ConfHighFillBrush;
+                    }
+                    else if (det.Confidence >= 0.55f)
+                    {
+                        borderBrush = ConfMedBorderBrush;
+                        fillBrush = ConfMedFillBrush;
+                    }
+                    else
+                    {
+                        borderBrush = ConfLowBorderBrush;
+                        fillBrush = ConfLowFillBrush;
+                    }
+                }
+                else
+                {
+                    borderBrush = det.IsPrimary ? _primaryBorderBrush : _secondaryBorderBrush;
+                    fillBrush = det.IsPrimary ? _primaryFillBrush : _secondaryFillBrush;
+                }
+
                 visual.Box.Width = width;
                 visual.Box.Height = height;
-                visual.Box.BorderBrush = det.IsPrimary ? _primaryBorderBrush : _secondaryBorderBrush;
-                visual.Box.Background = det.IsPrimary ? _primaryFillBrush : _secondaryFillBrush;
+                visual.Box.BorderBrush = borderBrush;
+                visual.Box.Background = fillBrush;
                 visual.Box.BorderThickness = new Thickness(det.IsPrimary ? Math.Max(1.5, _borderThickness + 0.5) : _borderThickness);
                 visual.Box.CornerRadius = new CornerRadius(_cornerRadius);
                 Canvas.SetLeft(visual.Box, left);
@@ -276,7 +319,7 @@ namespace Visuality
                     string prefix = string.IsNullOrWhiteSpace(det.ClassName) ? "Alvo" : det.ClassName;
                     visual.Label.Text = $"{prefix} {Math.Round(det.Confidence * 100)}%";
                     visual.Label.FontSize = _fontSize;
-                    visual.Label.Foreground = det.IsPrimary ? _primaryBorderBrush : _secondaryBorderBrush;
+                    visual.Label.Foreground = borderBrush;
                     Canvas.SetLeft(visual.LabelContainer, left);
                     Canvas.SetTop(visual.LabelContainer, Math.Max(0, top - _fontSize - 8));
                     visual.LabelContainer.Visibility = Visibility.Visible;
@@ -303,7 +346,7 @@ namespace Visuality
                     visual.Tracer.Y1 = tracerStartY;
                     visual.Tracer.X2 = targetX;
                     visual.Tracer.Y2 = targetY;
-                    visual.Tracer.Stroke = _primaryBorderBrush;
+                    visual.Tracer.Stroke = borderBrush;
                     visual.Tracer.StrokeThickness = Math.Max(1.0, _borderThickness);
                     visual.Tracer.Visibility = Visibility.Visible;
                 }

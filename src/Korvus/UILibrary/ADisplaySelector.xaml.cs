@@ -36,14 +36,12 @@ namespace Korvus.UILibrary
 
         private void OnDisplayManagerChanged(object? sender, DisplayChangedEventArgs e)
         {
-
-            Application.Current.Dispatcher.BeginInvoke(() =>
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null) return;
+            dispatcher.BeginInvoke(() =>
             {
-                if (e.DisplayIndex != _selectedDisplayIndex)
-                {
-                    _selectedDisplayIndex = e.DisplayIndex;
-                    RefreshDisplays();
-                }
+                _selectedDisplayIndex = e.DisplayIndex;
+                RefreshDisplays();
             });
         }
 
@@ -267,7 +265,9 @@ namespace Korvus.UILibrary
                 var display = _displays[_selectedDisplayIndex];
                 string info = $"Display {display.Index + 1} Selected";
                 if (display.IsPrimary) info += " (Primary)";
-                info += $" - {display.Bounds.Width}x{display.Bounds.Height}";
+                info += $" - {display.Bounds.Width:0}x{display.Bounds.Height:0}";
+                if (display.IsStretched) info += " (Esticada)";
+                else if (display.IsUltrawide) info += " (Ultrawide)";
                 CurrentDisplayInfo.Content = info;
             }
         }

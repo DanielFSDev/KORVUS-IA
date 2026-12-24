@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import argparse
 import random
+import re
 import shutil
 import zipfile
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
 RAW_DIR = SCRIPT_DIR / "dataset" / "raw"
 YOLO_DIR = SCRIPT_DIR / "dataset" / "yolo"
+TS_IN_NAME_RE = re.compile(r"(\d{8}_\d{6})")
 
 CLASS_NAMES = {
     0: "player",
@@ -84,12 +88,91 @@ def write_data_yaml(target_dir: Path, path_field: str) -> Path:
     return yaml_path
 
 
+def extract_timestamp_seconds(img_path: Path) -> float:
+    m = TS_IN_NAME_RE.search(img_path.stem)
+    if m:
+        try:
+            return datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").timestamp()
+        except ValueError:
+            pass
+    try:
+        return img_path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def group_by_time_window(items: list[tuple[Path, Path]], window_seconds: float) -> list[list[tuple[Path, Path]]]:
+    """Agrupa frames capturados dentro da mesma janela temporal para evitar vazamento entre train e val."""
+    if not items:
+        return []
+    if window_seconds <= 0:
+        return [[it] for it in items]
+
+    ordered = sorted(items, key=lambda pair: extract_timestamp_seconds(pair[0]))
+    groups: list[list[tuple[Path, Path]]] = [[ordered[0]]]
+    last_ts = extract_timestamp_seconds(ordered[0][0])
+
+    for pair in ordered[1:]:
+        ts = extract_timestamp_seconds(pair[0])
+        if (ts - last_ts) <= window_seconds:
+            groups[-1].append(pair)
+        else:
+            groups.append([pair])
+        last_ts = ts
+    return groups
+
+
+def import_korvus_labeled_captures() -> int:
+    """Importa imagens já rotuladas em bin/diagnostics/labels e bin/images + bin/labels para dataset/raw."""
+    imported = 0
+    for build_cfg in ("Release", "Debug"):
+        bin_root = REPO_ROOT / "src" / "Korvus" / "bin" / build_cfg / "net8.0-windows" / "bin"
+        sources = [
+            (bin_root / "diagnostics", bin_root / "diagnostics" / "labels"),
+            (bin_root / "images", bin_root / "labels"),
+        ]
+        for img_dir, lbl_dir in sources:
+            if not img_dir.exists() or not lbl_dir.exists():
+                continue
+            for img_path in sorted(img_dir.iterdir()):
+                if img_path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+                    continue
+                lbl_path = lbl_dir / f"{img_path.stem}.txt"
+                if not lbl_path.exists():
+                    continue
+                ok, _, cids = validate_label_file(lbl_path)
+                if not ok:
+                    continue
+                if not cids:
+                    bucket = "negativos"
+                elif 1 in cids:
+                    bucket = "positivos_carro"
+                else:
+                    bucket = "positivos_pe"
+
+                target_dir = RAW_DIR / bucket
+                target_dir.mkdir(parents=True, exist_ok=True)
+                dst_img = target_dir / img_path.name
+                dst_lbl = target_dir / f"{img_path.stem}.txt"
+                if not dst_img.exists():
+                    shutil.copy2(img_path, dst_img)
+                    shutil.copy2(lbl_path, dst_lbl)
+                    imported += 1
+    return imported
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepara split train/val e data.yaml para KORVUS-ROBRUN")
     parser.add_argument("--val-ratio", type=float, default=0.15, help="Fração de validação (padrão: 0.15)")
+    parser.add_argument("--group-seconds", type=float, default=30.0, help="Janela (s) p/ agrupar frames do mesmo tiroteio no mesmo split (evita leakage; 0 desliga)")
+    parser.add_argument("--import-korvus", action="store_true", help="Importa frames rotulados de bin/diagnostics e bin/images antes do split")
     parser.add_argument("--seed", type=int, default=42, help="Seed aleatória para reprodutibilidade")
     parser.add_argument("--zip", action="store_true", help="Gera dataset_robrun.zip pronto para o Google Colab")
     args = parser.parse_args()
+
+    if args.import_korvus:
+        n_imp = import_korvus_labeled_captures()
+        print(f"[info] Importadas {n_imp} imagem(ns) rotulada(s) das capturas do KORVUS IA.")
 
     rng = random.Random(args.seed)
     categories = ["positivos_pe", "positivos_carro", "negativos"]
@@ -147,10 +230,20 @@ def main() -> None:
     for cat, items in valid_by_cat.items():
         if not items:
             continue
-        rng.shuffle(items)
-        n_val = max(1, int(round(len(items) * args.val_ratio))) if len(items) >= 5 else 0
-        val_items = items[:n_val]
-        train_items = items[n_val:]
+        groups = group_by_time_window(items, args.group_seconds)
+        rng.shuffle(groups)
+        target_val = max(1, int(round(len(items) * args.val_ratio))) if len(items) >= 5 else 0
+
+        val_items: list[tuple[Path, Path]] = []
+        train_items: list[tuple[Path, Path]] = []
+        for grp in groups:
+            if len(val_items) < target_val and (len(train_items) > 0 or len(groups) > 1):
+                val_items.extend(grp)
+            else:
+                train_items.extend(grp)
+
+        if not train_items and val_items:
+            train_items, val_items = val_items, []
 
         for split_name, split_items in (("train", train_items), ("val", val_items)):
             for img_path, txt_path in split_items:

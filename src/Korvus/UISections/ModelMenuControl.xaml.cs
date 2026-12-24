@@ -119,7 +119,9 @@ namespace Korvus.Controls
             {
                 try
                 {
-                    var path = Path.Combine(Directory.GetCurrentDirectory(), "bin", clickedButton.Tag.ToString());
+                    string? tag = clickedButton.Tag.ToString();
+                    if (string.IsNullOrWhiteSpace(tag)) return;
+                    var path = Path.Combine(Directory.GetCurrentDirectory(), "bin", tag);
                     if (Directory.Exists(path))
                     {
                         Process.Start("explorer.exe", path);

@@ -164,7 +164,8 @@ namespace Korvus.Theme
                 {
                     var settings = JsonConvert.DeserializeObject<Dictionary<string, string>>(
                         File.ReadAllText(configPath));
-                    if (settings.TryGetValue("MediaFile", out var fileName) &&
+                    if (settings != null &&
+                        settings.TryGetValue("MediaFile", out var fileName) &&
                         !string.IsNullOrEmpty(fileName))
                     {
                         string filePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "media", fileName);
@@ -783,7 +784,7 @@ namespace Korvus.Theme
             );
         }
 
-        private static void CleanupDeadReferences(object sender, EventArgs e)
+        private static void CleanupDeadReferences(object? sender, EventArgs e)
         {
             var deadRefs = _themedElements.Keys
                 .Where(wr => !wr.IsAlive)

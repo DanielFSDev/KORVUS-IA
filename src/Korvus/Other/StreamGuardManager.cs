@@ -28,6 +28,7 @@ namespace Korvus.Other
         private static bool _eventsAttached = false;
         private static System.Windows.Threading.DispatcherTimer? _popupMonitorTimer;
         private static bool _trayIconCreated = false;
+        private static System.Drawing.Icon? _trayIconResource;
         private static nint _mainApplicationHandle = nint.Zero;
         #endregion
 
@@ -412,6 +413,45 @@ namespace Korvus.Other
 
         #region System Tray Management
 
+        private static nint ResolveTrayIconHandle()
+        {
+            if (_trayIconResource != null)
+                return _trayIconResource.Handle;
+
+            try
+            {
+                var uri = new Uri("pack://application:,,,/Graphics/Korvus.ico", UriKind.Absolute);
+                var resourceInfo = Application.GetResourceStream(uri);
+                if (resourceInfo?.Stream != null)
+                {
+                    using (resourceInfo.Stream)
+                    {
+                        _trayIconResource = new System.Drawing.Icon(resourceInfo.Stream);
+                        return _trayIconResource.Handle;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                string? exePath = Environment.ProcessPath;
+                if (!string.IsNullOrWhiteSpace(exePath) && System.IO.File.Exists(exePath))
+                {
+                    _trayIconResource = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+                    if (_trayIconResource != null)
+                        return _trayIconResource.Handle;
+                }
+            }
+            catch
+            {
+            }
+
+            return LoadIcon(IntPtr.Zero, (IntPtr)32512);
+        }
+
         private static void AddTrayIcon(Window window, nint hWnd)
         {
             try
@@ -433,7 +473,7 @@ namespace Korvus.Other
                 iconData.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
                 iconData.uCallbackMessage = WM_USER + 1;
 
-                iconData.hIcon = LoadIcon(IntPtr.Zero, (IntPtr)32512);
+                iconData.hIcon = ResolveTrayIconHandle();
                 iconData.szTip = "KORVUS IA";
                 Shell_NotifyIcon(_trayIconCreated ? NIM_MODIFY : NIM_ADD, ref iconData);
                 _trayIconCreated = true;
@@ -467,6 +507,8 @@ namespace Korvus.Other
 
                     Shell_NotifyIcon(NIM_DELETE, ref iconData);
 
+                    _trayIconResource?.Dispose();
+                    _trayIconResource = null;
                     _trayIconCreated = false;
                     _mainApplicationHandle = nint.Zero;
                 }

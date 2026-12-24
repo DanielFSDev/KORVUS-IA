@@ -1,5 +1,6 @@
 ﻿using Gma.System.MouseKeyHook;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -62,6 +63,21 @@ namespace InputLogic
         private static readonly List<(long Id, DateTime CreatedUtc)> PendingInjectedLeftUps = new();
         private static long _nextInjectedClickId;
         private static readonly TimeSpan InjectedClickTimeout = TimeSpan.FromMilliseconds(300);
+
+        private static volatile bool _lowLevelMouseHookActive;
+        private static volatile bool _physicalLeftButtonDown;
+        private static volatile bool _physicalRightButtonDown;
+        private static long _physicalLeftEventSequence;
+        private static long _physicalRightEventSequence;
+        private static long _physicalLeftDownSinceTicks;
+        private static long _physicalRightDownSinceTicks;
+        private const double SelfHealMinAgeMs = 40.0;
+
+        internal static bool IsLowLevelMouseHookActive => _lowLevelMouseHookActive;
+        internal static bool IsPhysicalLeftButtonDown => _physicalLeftButtonDown;
+        internal static bool IsPhysicalRightButtonDown => _physicalRightButtonDown;
+        internal static long PhysicalLeftEventSequence => Volatile.Read(ref _physicalLeftEventSequence);
+        internal static long PhysicalRightEventSequence => Volatile.Read(ref _physicalRightEventSequence);
 
         public event Action<string, string>? OnBindingSet;
 
@@ -142,6 +158,7 @@ namespace InputLogic
             {
                 _mouseHookProc = MouseHookCallback;
                 _mouseHookHandle = SetWindowsHookEx(WH_MOUSE_LL, _mouseHookProc, IntPtr.Zero, 0);
+                _lowLevelMouseHookActive = _mouseHookHandle != IntPtr.Zero;
                 if (_mouseHookHandle == IntPtr.Zero)
                 {
                     _mEvents.MouseDown += GlobalHookMouseDown!;
@@ -150,54 +167,166 @@ namespace InputLogic
             }
         }
 
+        private static void UpdatePhysicalLeftButtonState(bool isDown)
+        {
+            _physicalLeftButtonDown = isDown;
+            Volatile.Write(ref _physicalLeftDownSinceTicks, isDown ? Stopwatch.GetTimestamp() : 0L);
+            Interlocked.Increment(ref _physicalLeftEventSequence);
+            MouseManager.OnPhysicalLeftButtonChanged(isDown);
+        }
+
+        private static void UpdatePhysicalRightButtonState(bool isDown)
+        {
+            _physicalRightButtonDown = isDown;
+            Volatile.Write(ref _physicalRightDownSinceTicks, isDown ? Stopwatch.GetTimestamp() : 0L);
+            Interlocked.Increment(ref _physicalRightEventSequence);
+        }
+
+        /// <summary>
+        /// Self-heals physical mouse button tracking if a WM_LBUTTONUP / WM_RBUTTONUP was missed
+        /// (e.g. user released the mouse button over an elevated Admin/UAC window).
+        /// Because synthetic LeftUp/RightUp is never sent while physical hold is active, the OS button state
+        /// stays down for the entire real hold; if the OS reports it UP for >= 40ms, it was truly released.
+        /// </summary>
+        internal static bool ReconcilePhysicalLeftButton(bool osLeftCurrentlyDown, double minAgeMs = SelfHealMinAgeMs)
+        {
+            if (!_physicalLeftButtonDown)
+                return false;
+
+            if (osLeftCurrentlyDown)
+                return true;
+
+            long since = Volatile.Read(ref _physicalLeftDownSinceTicks);
+            double heldMs = since > 0
+                ? (Stopwatch.GetTimestamp() - since) * 1000.0 / Stopwatch.Frequency
+                : double.MaxValue;
+            if (heldMs >= minAgeMs)
+            {
+                UpdatePhysicalLeftButtonState(isDown: false);
+                return false;
+            }
+
+            return true;
+        }
+
+        internal static bool ReconcilePhysicalRightButton(bool osRightCurrentlyDown, double minAgeMs = SelfHealMinAgeMs)
+        {
+            if (!_physicalRightButtonDown)
+                return false;
+
+            if (osRightCurrentlyDown)
+                return true;
+
+            long since = Volatile.Read(ref _physicalRightDownSinceTicks);
+            double heldMs = since > 0
+                ? (Stopwatch.GetTimestamp() - since) * 1000.0 / Stopwatch.Frequency
+                : double.MaxValue;
+            if (heldMs >= minAgeMs)
+            {
+                UpdatePhysicalRightButtonState(isDown: false);
+                return false;
+            }
+
+            return true;
+        }
+
+        internal static void SimulatePhysicalLeftButtonForTest(bool isDown)
+        {
+            UpdatePhysicalLeftButtonState(isDown);
+        }
+
+        internal static void ResetPhysicalMouseStateForTest()
+        {
+            _lowLevelMouseHookActive = false;
+            _physicalLeftButtonDown = false;
+            _physicalRightButtonDown = false;
+            Volatile.Write(ref _physicalLeftDownSinceTicks, 0L);
+            Volatile.Write(ref _physicalRightDownSinceTicks, 0L);
+            Interlocked.Exchange(ref _physicalLeftEventSequence, 0);
+            Interlocked.Exchange(ref _physicalRightEventSequence, 0);
+            lock (InjectedMouseGate)
+            {
+                PendingInjectedLeftDowns.Clear();
+                PendingInjectedLeftUps.Clear();
+            }
+        }
+
+        internal static bool ProcessMouseHookMessageForTest(int msg, uint flags)
+        {
+            return HandleLowLevelMouseMessage(msg, flags, mouseData: 0, manager: null);
+        }
+
+        private static bool HandleLowLevelMouseMessage(int msg, uint flags, uint mouseData, InputBindingManager? manager)
+        {
+            bool isInjected = (flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
+            if (isInjected)
+            {
+                // Drain any pending injected click token so SendInput events never linger for 300ms
+                // and accidentally swallow a subsequent physical user click/release.
+                if (msg == WM_LBUTTONDOWN)
+                    ConsumeInjectedLeftClick(isDown: true);
+                else if (msg == WM_LBUTTONUP)
+                    ConsumeInjectedLeftClick(isDown: false);
+                return false;
+            }
+
+            switch (msg)
+            {
+                case WM_LBUTTONDOWN:
+                    if (!ConsumeInjectedLeftClick(isDown: true))
+                    {
+                        UpdatePhysicalLeftButtonState(isDown: true);
+                        manager?.HandleMouseButtonDown("Left");
+                        return true;
+                    }
+                    return false;
+                case WM_LBUTTONUP:
+                    if (!ConsumeInjectedLeftClick(isDown: false))
+                    {
+                        UpdatePhysicalLeftButtonState(isDown: false);
+                        manager?.HandleMouseButtonUp("Left");
+                        return true;
+                    }
+                    return false;
+                case WM_RBUTTONDOWN:
+                    UpdatePhysicalRightButtonState(isDown: true);
+                    manager?.HandleMouseButtonDown("Right");
+                    return true;
+                case WM_RBUTTONUP:
+                    UpdatePhysicalRightButtonState(isDown: false);
+                    manager?.HandleMouseButtonUp("Right");
+                    return true;
+                case WM_MBUTTONDOWN:
+                    manager?.HandleMouseButtonDown("Middle");
+                    return true;
+                case WM_MBUTTONUP:
+                    manager?.HandleMouseButtonUp("Middle");
+                    return true;
+                case WM_XBUTTONDOWN:
+                {
+                    int xButton = (int)((mouseData >> 16) & 0xFFFF);
+                    if (xButton == 1) manager?.HandleMouseButtonDown("XButton1");
+                    else if (xButton == 2) manager?.HandleMouseButtonDown("XButton2");
+                    return true;
+                }
+                case WM_XBUTTONUP:
+                {
+                    int xButton = (int)((mouseData >> 16) & 0xFFFF);
+                    if (xButton == 1) manager?.HandleMouseButtonUp("XButton1");
+                    else if (xButton == 2) manager?.HandleMouseButtonUp("XButton2");
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+
         private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             if (nCode >= 0 && lParam != IntPtr.Zero)
             {
                 var hookStruct = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-
-                // Ignore all synthetic/injected mouse events (e.g. SendInput) so auto-trigger cannot toggle bindings.
-                if ((hookStruct.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) == 0)
-                {
-                    int msg = wParam.ToInt32();
-                    switch (msg)
-                    {
-                        case WM_LBUTTONDOWN:
-                            if (!ConsumeInjectedLeftClick(isDown: true))
-                                HandleMouseButtonDown("Left");
-                            break;
-                        case WM_LBUTTONUP:
-                            if (!ConsumeInjectedLeftClick(isDown: false))
-                                HandleMouseButtonUp("Left");
-                            break;
-                        case WM_RBUTTONDOWN:
-                            HandleMouseButtonDown("Right");
-                            break;
-                        case WM_RBUTTONUP:
-                            HandleMouseButtonUp("Right");
-                            break;
-                        case WM_MBUTTONDOWN:
-                            HandleMouseButtonDown("Middle");
-                            break;
-                        case WM_MBUTTONUP:
-                            HandleMouseButtonUp("Middle");
-                            break;
-                        case WM_XBUTTONDOWN:
-                        {
-                            int xButton = (int)((hookStruct.mouseData >> 16) & 0xFFFF);
-                            if (xButton == 1) HandleMouseButtonDown("XButton1");
-                            else if (xButton == 2) HandleMouseButtonDown("XButton2");
-                            break;
-                        }
-                        case WM_XBUTTONUP:
-                        {
-                            int xButton = (int)((hookStruct.mouseData >> 16) & 0xFFFF);
-                            if (xButton == 1) HandleMouseButtonUp("XButton1");
-                            else if (xButton == 2) HandleMouseButtonUp("XButton2");
-                            break;
-                        }
-                    }
-                }
+                HandleLowLevelMouseMessage(wParam.ToInt32(), hookStruct.flags, hookStruct.mouseData, this);
             }
 
             return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
@@ -263,8 +392,16 @@ namespace InputLogic
 
         private void GlobalHookMouseDown(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && ConsumeInjectedLeftClick(isDown: true))
-                return;
+            if (e.Button == MouseButtons.Left)
+            {
+                if (ConsumeInjectedLeftClick(isDown: true))
+                    return;
+                UpdatePhysicalLeftButtonState(isDown: true);
+            }
+            else if (e.Button == MouseButtons.Right)
+            {
+                UpdatePhysicalRightButtonState(isDown: true);
+            }
 
             HandleMouseButtonDown(e.Button.ToString());
         }
@@ -285,8 +422,16 @@ namespace InputLogic
 
         private void GlobalHookMouseUp(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && ConsumeInjectedLeftClick(isDown: false))
-                return;
+            if (e.Button == MouseButtons.Left)
+            {
+                if (ConsumeInjectedLeftClick(isDown: false))
+                    return;
+                UpdatePhysicalLeftButtonState(isDown: false);
+            }
+            else if (e.Button == MouseButtons.Right)
+            {
+                UpdatePhysicalRightButtonState(isDown: false);
+            }
 
             HandleMouseButtonUp(e.Button.ToString());
         }
@@ -303,6 +448,9 @@ namespace InputLogic
                 UnhookWindowsHookEx(_mouseHookHandle);
                 _mouseHookHandle = IntPtr.Zero;
             }
+            _lowLevelMouseHookActive = false;
+            _physicalLeftButtonDown = false;
+            _physicalRightButtonDown = false;
             _mouseHookProc = null;
 
             if (_mEvents != null)

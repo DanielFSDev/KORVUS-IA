@@ -1,3 +1,5 @@
+using Korvus.Other;
+using Other;
 using System.Globalization;
 using System.IO;
 
@@ -72,7 +74,8 @@ namespace Korvus.Casino
         string Name,
         string TargetDescription,
         IReadOnlyList<string> TableTargets,
-        bool IsActionable);
+        bool IsActionable,
+        IReadOnlyDictionary<string, int>? TargetWeights = null);
 
     public static class RouletteCore
     {
@@ -371,6 +374,102 @@ namespace Korvus.Casino
             };
         }
 
+        private static readonly IReadOnlyDictionary<string, int> CorColCruzWeights =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["preto"] = 2,
+                ["col_3a"] = 1
+            };
+
+        // 10 units on High (19-36) + 1 unit each on 0 and 13..18 = 17 units risk:
+        // High (19-36) returns 20 (+3 net), 0/13..18 returns 36 (+19 net), 1..12 loses 17.
+        private static readonly IReadOnlyDictionary<string, int> JamesBondWeights =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["alto"] = 10,
+                ["0"] = 1,
+                ["13"] = 1,
+                ["14"] = 1,
+                ["15"] = 1,
+                ["16"] = 1,
+                ["17"] = 1,
+                ["18"] = 1
+            };
+
+        public static IReadOnlyDictionary<string, int>? GetTableTargetWeights(string key) => key switch
+        {
+            "cor_col_cruz" => CorColCruzWeights,
+            "james_bond" => JamesBondWeights,
+            _ => null
+        };
+
+        public const int MaxClicksPerCell = 30;
+        private const int BettingClickBudgetMs = 16_000; // Bets stay open for ~20s.
+        private const int ClickOverheadMs = 30;
+
+        public static int ComputeTargetTotalWeight(
+            IReadOnlyList<string> targets,
+            IReadOnlyDictionary<string, int>? targetWeights)
+        {
+            if (targets == null || targets.Count == 0)
+                return 0;
+
+            int totalWeight = 0;
+            foreach (string target in targets)
+            {
+                int weight = targetWeights != null && targetWeights.TryGetValue(target, out int w) && w > 0 ? w : 1;
+                totalWeight += weight;
+            }
+            return totalWeight;
+        }
+
+        public static int GetStrategyMinChipCost(string key, RoulettePrediction? prediction)
+        {
+            var targets = GetTableTargets(key, prediction);
+            if (targets.Count > 0)
+                return ComputeTargetTotalWeight(targets, GetTableTargetWeights(key));
+
+            return key switch
+            {
+                "james_bond" => 17,
+                "arco" => 16,
+                "hot12" or "cold12" or "rand12" => 12,
+                "vizinhos11" => 11,
+                "vizinhos9" => 9,
+                "cor_col_cruz" or "numeros3" => 3,
+                "duzias2" => 2,
+                _ => 1
+            };
+        }
+
+        /// <summary>
+        /// Clicks per unit of weight. Reduced evenly for every target when the bet would not fit the betting window,
+        /// the per-cell cap, or the optional max-chips-per-spin budget, so weighted bets always keep their proportion.
+        /// </summary>
+        public static int ComputeClicksPerTarget(
+            IReadOnlyList<string> targets,
+            IReadOnlyDictionary<string, int>? targetWeights,
+            int baseClicks,
+            int multiplier,
+            int clickIntervalMs,
+            int maxChipsPerSpin = 0)
+        {
+            int wanted = Math.Clamp(Math.Clamp(baseClicks, 1, 5) * Math.Clamp(multiplier, 1, 4), 1, 20);
+            int maxWeight = 1, totalWeight = 0;
+            foreach (string target in targets)
+            {
+                int weight = targetWeights != null && targetWeights.TryGetValue(target, out int w) && w > 0 ? w : 1;
+                maxWeight = Math.Max(maxWeight, weight);
+                totalWeight += weight;
+            }
+
+            int budget = BettingClickBudgetMs / (Math.Clamp(clickIntervalMs, 50, 500) + ClickOverheadMs);
+            int allowed = Math.Min(MaxClicksPerCell / maxWeight, budget / Math.Max(1, totalWeight));
+            if (maxChipsPerSpin > 0)
+                allowed = Math.Min(allowed, maxChipsPerSpin / Math.Max(1, totalWeight));
+            return Math.Max(1, Math.Min(wanted, allowed));
+        }
+
         public static string DescribeTargets(string key, RoulettePrediction? p)
         {
             if (p == null) return "—";
@@ -399,38 +498,44 @@ namespace Korvus.Casino
 
         /// <summary>
         /// Evaluates net profit/loss in unit chips (1 chip = 1 unit per click) for a real table bet on the given targets.
+        /// Supports per-target unit weights (e.g. cor_col_cruz 2:1, james_bond 10:1) so real bets stay profitable on hits.
         /// </summary>
         public static (bool Hit, int NetUnits, int RiskUnits) EvaluateRealTargetsBet(
             IReadOnlyList<string> targets,
             int clicksPerTarget,
-            RouletteSpinRow outcome)
+            RouletteSpinRow outcome,
+            IReadOnlyDictionary<string, int>? targetWeights = null)
         {
             if (targets.Count == 0 || clicksPerTarget <= 0)
                 return (false, 0, 0);
 
-            int risk = targets.Count * clicksPerTarget;
+            int risk = 0;
             int totalReturn = 0;
 
             foreach (string rawTarget in targets)
             {
                 string t = rawTarget.Trim().ToLowerInvariant();
+                int weight = (targetWeights != null && targetWeights.TryGetValue(t, out int w) && w > 0) ? w : 1;
+                int stake = clicksPerTarget * weight;
+                risk += stake;
+
                 if (int.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num))
                 {
                     if (outcome.Number == num)
-                        totalReturn += 36 * clicksPerTarget; // 35:1 + stake back
+                        totalReturn += 36 * stake; // 35:1 + stake back
                 }
-                else if (t == "vermelho" && outcome.Color == "Vermelho") totalReturn += 2 * clicksPerTarget;
-                else if (t == "preto" && outcome.Color == "Preto") totalReturn += 2 * clicksPerTarget;
-                else if (t == "par" && outcome.Parity == "Par") totalReturn += 2 * clicksPerTarget;
-                else if (t == "impar" && outcome.Parity == "Impar") totalReturn += 2 * clicksPerTarget;
-                else if (t == "baixo" && outcome.Size == "Baixo") totalReturn += 2 * clicksPerTarget;
-                else if (t == "alto" && outcome.Size == "Alto") totalReturn += 2 * clicksPerTarget;
-                else if (t == "duzia_1a" && outcome.Dozen == "1a") totalReturn += 3 * clicksPerTarget;
-                else if (t == "duzia_2a" && outcome.Dozen == "2a") totalReturn += 3 * clicksPerTarget;
-                else if (t == "duzia_3a" && outcome.Dozen == "3a") totalReturn += 3 * clicksPerTarget;
-                else if (t == "col_1a" && outcome.Column == "1a") totalReturn += 3 * clicksPerTarget;
-                else if (t == "col_2a" && outcome.Column == "2a") totalReturn += 3 * clicksPerTarget;
-                else if (t == "col_3a" && outcome.Column == "3a") totalReturn += 3 * clicksPerTarget;
+                else if (t == "vermelho" && outcome.Color == "Vermelho") totalReturn += 2 * stake;
+                else if (t == "preto" && outcome.Color == "Preto") totalReturn += 2 * stake;
+                else if (t == "par" && outcome.Parity == "Par") totalReturn += 2 * stake;
+                else if (t == "impar" && outcome.Parity == "Impar") totalReturn += 2 * stake;
+                else if (t == "baixo" && outcome.Size == "Baixo") totalReturn += 2 * stake;
+                else if (t == "alto" && outcome.Size == "Alto") totalReturn += 2 * stake;
+                else if (t == "duzia_1a" && outcome.Dozen == "1a") totalReturn += 3 * stake;
+                else if (t == "duzia_2a" && outcome.Dozen == "2a") totalReturn += 3 * stake;
+                else if (t == "duzia_3a" && outcome.Dozen == "3a") totalReturn += 3 * stake;
+                else if (t == "col_1a" && outcome.Column == "1a") totalReturn += 3 * stake;
+                else if (t == "col_2a" && outcome.Column == "2a") totalReturn += 3 * stake;
+                else if (t == "col_3a" && outcome.Column == "3a") totalReturn += 3 * stake;
             }
 
             int net = totalReturn - risk;
@@ -445,7 +550,8 @@ namespace Korvus.Casino
             int warmupSpins,
             bool requireProfit,
             string rankingMode,
-            string? stickyLeaderKey = null)
+            string? stickyLeaderKey = null,
+            int maxChipsPerSpin = 0)
         {
             if (strategies.Count == 0 || prediction == null)
                 return new StrategyRecommendation(string.Empty, "Aguardando", "—", Array.Empty<string>(), false);
@@ -458,7 +564,8 @@ namespace Korvus.Casino
                     pinned.ShortName,
                     DescribeTargets(pinnedKey, prediction),
                     targets,
-                    targets.Count > 0);
+                    targets.Count > 0,
+                    GetTableTargetWeights(pinnedKey));
             }
 
             if (warmupSpins > 0 && sessionSpins < warmupSpins)
@@ -474,9 +581,15 @@ namespace Korvus.Casino
             }
 
             var active = strategies.Values.Where(s => s.BustedAtRound == null).ToList();
+            if (maxChipsPerSpin > 0)
+            {
+                var withinBudget = active.Where(s => GetStrategyMinChipCost(s.Key, prediction) <= maxChipsPerSpin).ToList();
+                if (withinBudget.Count > 0)
+                    active = withinBudget;
+            }
             var eligible = warmupSpins > 0
                 ? active.Where(s => s.Bets >= Math.Max(1, warmupSpins / 2)).ToList()
-                : (active.Count > 0 ? active : strategies.Values.ToList());
+                : (active.Count > 0 ? active : new List<StrategyState>());
 
             if (rankingMode == "estavel")
                 eligible = eligible.Where(s => GetHitRate(s) >= MinStableHitRate).ToList();
@@ -507,7 +620,17 @@ namespace Korvus.Casino
                         Array.Empty<string>(),
                         false);
                 }
-                pool = eligible.Count > 0 ? eligible : (active.Count > 0 ? active : strategies.Values.ToList());
+                pool = eligible.Count > 0 ? eligible : (active.Count > 0 ? active : new List<StrategyState>());
+            }
+
+            if (pool == null || pool.Count == 0)
+            {
+                return new StrategyRecommendation(
+                    string.Empty,
+                    "Sem líder ativo",
+                    "Nenhuma estratégia elegível — aguarde mais giros",
+                    Array.Empty<string>(),
+                    false);
             }
 
             StrategyState chosen;
@@ -527,7 +650,8 @@ namespace Korvus.Casino
                 chosen.ShortName,
                 DescribeTargets(chosen.Key, prediction),
                 bestTargets,
-                bestTargets.Count > 0);
+                bestTargets.Count > 0,
+                GetTableTargetWeights(chosen.Key));
         }
     }
 
@@ -634,8 +758,11 @@ namespace Korvus.Casino
 
             bool corHit = row.Color == palpite.Color;
             int paroliStake = 1000 * (1 << _paroliStep);
-            if (Apply("paroli", corHit, corHit ? paroliStake : -paroliStake, paroliStake))
+            bool paroliApplied = Apply("paroli", corHit, corHit ? paroliStake : -paroliStake, paroliStake);
+            if (paroliApplied)
                 _paroliStep = corHit ? (_paroliStep + 1) % 3 : 0;
+            else
+                _paroliStep = 0;
 
             int daStake = _dalembertStake;
             if (Apply("dalembert", corHit, corHit ? daStake : -daStake, daStake))
@@ -662,48 +789,132 @@ namespace Korvus.Casino
             if (!File.Exists(csvPath))
                 return rows;
 
-            try
+            const int maxAttempts = 4;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                foreach (string line in File.ReadLines(csvPath).Skip(1))
+                rows.Clear();
+                try
                 {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    string[] parts = line.Split(';');
-                    if (parts.Length < 4) continue;
-                    if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int round)) continue;
-                    if (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) || num is < 0 or > 36) continue;
-                    DateTime ts = DateTime.TryParse(parts[1], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed)
-                        ? parsed
-                        : DateTime.Now;
-                    double conf = parts.Length > 4 && double.TryParse(parts[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var c) ? c : 1.0;
-                    string sessionId = parts.Length > 5 ? parts[5].Trim() : string.Empty;
-                    int? interval = parts.Length > 6 && int.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out var iv) ? iv : null;
-                    rows.Add(RouletteCore.CreateRow(round, ts, num, conf, sessionId, interval));
+                    using var fs = new FileStream(csvPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var sr = new StreamReader(fs);
+                    _ = sr.ReadLine(); // skip header
+
+                    string? line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(line)) continue;
+                        string[] parts = line.Split(';');
+                        if (parts.Length < 4) continue;
+                        if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int round)) continue;
+                        if (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) || num is < 0 or > 36) continue;
+                        DateTime ts = DateTime.TryParse(parts[1], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed)
+                            ? parsed
+                            : DateTime.Now;
+                        double conf = parts.Length > 4 && double.TryParse(parts[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var c) && !double.IsNaN(c) && !double.IsInfinity(c)
+                            ? c
+                            : 1.0;
+                        string sessionId = parts.Length > 5 ? parts[5].Trim() : string.Empty;
+                        int? interval = parts.Length > 6 && int.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out var iv) ? iv : null;
+                        rows.Add(RouletteCore.CreateRow(round, ts, num, conf, sessionId, interval));
+                    }
+
+                    return rows;
                 }
-            }
-            catch
-            {
+                catch (Exception ex) when (attempt < maxAttempts && (ex is IOException or UnauthorizedAccessException))
+                {
+                    Thread.Sleep(40 * attempt);
+                }
+                catch (Exception ex)
+                {
+                    LogManager.Log(LogManager.LogLevel.Warning, $"[Cassino] Falha ao ler CSV de histórico: {ex.Message}");
+                    break;
+                }
             }
 
             return rows;
         }
 
-        public static void AppendCsvRow(string csvPath, RouletteSpinRow row)
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(csvPath)!);
-                bool writeHeader = !File.Exists(csvPath);
-                using var sw = new StreamWriter(csvPath, append: true);
-                if (writeHeader)
-                    sw.WriteLine("rodada;timestamp;numero;cor;confianca;sessao;intervalo_s");
+        private static readonly object CsvWriteLock = new();
 
-                string iv = row.IntervalSeconds.HasValue ? row.IntervalSeconds.Value.ToString(CultureInfo.InvariantCulture) : string.Empty;
-                sw.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"{row.Round};{row.Timestamp:yyyy-MM-dd HH:mm:ss};{row.Number};{row.Color};{row.Confidence:F3};{row.SessionId};{iv}"));
-            }
-            catch
+        public static bool ClearCsvWithBackup(string csvPath, out string? backupPath)
+        {
+            backupPath = null;
+            lock (CsvWriteLock)
             {
+                if (!File.Exists(csvPath))
+                    return true;
+
+                backupPath = SafeJsonFile.Preserve(csvPath);
+                if (backupPath == null)
+                {
+                    LogManager.Log(LogManager.LogLevel.Warning, "[Cassino] Cancelada limpeza do CSV: não foi possível criar cópia .bak de segurança.");
+                    return false;
+                }
+
+                try
+                {
+                    File.Delete(csvPath);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LogManager.Log(LogManager.LogLevel.Warning, $"[Cassino] Falha ao remover CSV após backup: {ex.Message}");
+                    return false;
+                }
             }
+        }
+
+        public static bool AppendCsvRow(string csvPath, RouletteSpinRow row)
+        {
+            const int maxAttempts = 4;
+            lock (CsvWriteLock)
+            {
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    try
+                    {
+                        string? dir = Path.GetDirectoryName(csvPath);
+                        if (!string.IsNullOrEmpty(dir))
+                            Directory.CreateDirectory(dir);
+
+                        using var fs = new FileStream(csvPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+                        bool writeHeader = fs.Length == 0;
+                        bool needsLeadingNewline = false;
+                        if (!writeHeader)
+                        {
+                            fs.Seek(-1, SeekOrigin.End);
+                            int lastByte = fs.ReadByte();
+                            needsLeadingNewline = lastByte != '\n' && lastByte != '\r';
+                        }
+
+                        fs.Seek(0, SeekOrigin.End);
+                        using var sw = new StreamWriter(fs);
+                        if (writeHeader)
+                            sw.WriteLine("rodada;timestamp;numero;cor;confianca;sessao;intervalo_s");
+                        else if (needsLeadingNewline)
+                            sw.WriteLine();
+
+                        string iv = row.IntervalSeconds.HasValue ? row.IntervalSeconds.Value.ToString(CultureInfo.InvariantCulture) : string.Empty;
+                        sw.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                            $"{row.Round};{row.Timestamp:yyyy-MM-dd HH:mm:ss};{row.Number};{row.Color};{row.Confidence:F3};{row.SessionId};{iv}"));
+                        sw.Flush();
+                        return true;
+                    }
+                    catch (Exception ex) when (attempt < maxAttempts && (ex is IOException or UnauthorizedAccessException))
+                    {
+                        Thread.Sleep(40 * attempt);
+                    }
+                    catch (Exception ex)
+                    {
+                        LogManager.Log(
+                            LogManager.LogLevel.Warning,
+                            $"[Cassino] Falha ao gravar giro #{row.Round} no CSV: {ex.Message}");
+                        return false;
+                    }
+                }
+            }
+
+            return false;
         }
     }
 }

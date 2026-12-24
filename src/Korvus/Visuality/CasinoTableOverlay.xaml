@@ -18,30 +18,44 @@
                 HorizontalAlignment="Left"
                 VerticalAlignment="Top"
                 Margin="14,14,0,0"
-                CornerRadius="8"
-                Padding="10,6"
-                Background="#CC0D1017"
-                BorderBrush="#6600F5B8"
-                BorderThickness="1"
+                CornerRadius="12"
+                Padding="14,10,16,11"
+                Background="#E60C0E13"
                 IsHitTestVisible="False">
-            <StackPanel Orientation="Vertical">
+            <StackPanel>
                 <StackPanel Orientation="Horizontal">
-                    <Ellipse x:Name="AutoDot" Width="8" Height="8" Fill="#FF00F5B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBlock x:Name="BadgeTitle"
-                               Text="KORVUS CASSINO"
-                               Foreground="#FFF2F6FF"
+                               Text="Aguardando giros"
+                               Foreground="#FFF4F5F8"
+                               FontSize="14.5"
+                               FontWeight="Bold"
+                               MaxWidth="260"
+                               TextTrimming="CharacterEllipsis"
+                               FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                    <TextBlock x:Name="BadgeCount"
+                               Foreground="#FF2EE6B6"
+                               FontSize="12"
+                               FontWeight="Bold"
+                               VerticalAlignment="Center"
+                               Margin="10,1,0,0"
+                               FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                </StackPanel>
+                <TextBlock x:Name="BadgeSubtitle"
+                           Foreground="#FFC3C8D4"
+                           FontSize="11.5"
+                           Margin="0,2,0,0"
+                           MaxWidth="340"
+                           HorizontalAlignment="Left"
+                           TextTrimming="CharacterEllipsis"
+                           FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                <StackPanel x:Name="AutoRow" Orientation="Horizontal" Margin="0,6,0,0" Visibility="Collapsed">
+                    <Ellipse Width="7" Height="7" Fill="#FFF5A524" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                    <TextBlock x:Name="AutoText"
+                               Foreground="#FFF5A524"
                                FontSize="11.5"
                                FontWeight="Bold"
                                FontFamily="{StaticResource Atkinson Hyperlegible}"/>
                 </StackPanel>
-                <TextBlock x:Name="BadgeSubtitle"
-                           Text="Aguardando estratégia..."
-                           Foreground="#CCFFFFFF"
-                           FontSize="10.5"
-                           Margin="0,2,0,0"
-                           MaxWidth="320"
-                           TextTrimming="CharacterEllipsis"
-                           FontFamily="{StaticResource Atkinson Hyperlegible}"/>
             </StackPanel>
         </Border>
     </Grid>

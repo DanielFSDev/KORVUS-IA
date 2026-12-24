@@ -99,9 +99,12 @@ namespace Korvus.AILogic
             if (!Directory.Exists(modelsDir))
                 throw new FileNotFoundException($"Models folder not found: {modelsDir}");
 
-            string preferred = Path.Combine(modelsDir, "GLOBAL_AIMBOT_PREMIUM.onnx");
-            if (File.Exists(preferred))
-                return preferred;
+            foreach (string preferredName in new[] { "KORVUS-V4.onnx", "KORVUS-V3.onnx" })
+            {
+                string preferred = Path.Combine(modelsDir, preferredName);
+                if (File.Exists(preferred))
+                    return preferred;
+            }
 
             string? any = Directory.EnumerateFiles(modelsDir, "*.onnx").FirstOrDefault();
             if (any == null)

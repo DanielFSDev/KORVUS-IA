@@ -10,7 +10,10 @@ namespace Korvus.MouseMovementLibraries.StandardMouseSupport
         private const uint MOUSEEVENTF_MOVE = 0x0001;
         private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
         private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+        private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+        private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
         private const int VK_LBUTTON = 0x01;
+        private const int VK_RBUTTON = 0x02;
         private const uint SPI_GETMOUSE = 0x0003;
         private const uint SPI_GETMOUSESPEED = 0x0070;
         private const long FailureLogCooldownMs = 10_000;
@@ -18,6 +21,7 @@ namespace Korvus.MouseMovementLibraries.StandardMouseSupport
         private static readonly int InputSize = Marshal.SizeOf<INPUT>();
         private static readonly object ClickStateLock = new();
         private static bool _leftButtonDownByUs;
+        private static bool _rightButtonDownByUs;
         private static long _lastFailureLogTicks = -FailureLogCooldownMs;
         private static int _pointerWarningChecked;
 
@@ -65,7 +69,73 @@ namespace Korvus.MouseMovementLibraries.StandardMouseSupport
 
         public static bool IsLeftButtonPhysicallyDown()
         {
-            return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            bool osDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (InputBindingManager.IsLowLevelMouseHookActive)
+                return InputBindingManager.ReconcilePhysicalLeftButton(osDown);
+
+            return InputBindingManager.IsPhysicalLeftButtonDown || osDown;
+        }
+
+        public static bool IsRightButtonPhysicallyDown()
+        {
+            bool osDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+            if (InputBindingManager.IsLowLevelMouseHookActive)
+                return InputBindingManager.ReconcilePhysicalRightButton(osDown);
+
+            return InputBindingManager.IsPhysicalRightButtonDown || osDown;
+        }
+
+        public static void ReleaseLeftButtonOwnershipWithoutUp()
+        {
+            lock (ClickStateLock)
+            {
+                _leftButtonDownByUs = false;
+            }
+        }
+
+        public static bool RightClick(bool pressed)
+        {
+            lock (ClickStateLock)
+            {
+                if (pressed)
+                {
+                    if (_rightButtonDownByUs)
+                        return true;
+                    if (IsRightButtonPhysicallyDown())
+                        return false;
+                    if (!Send(MOUSEEVENTF_RIGHTDOWN))
+                        return false;
+                    _rightButtonDownByUs = true;
+                    return true;
+                }
+
+                if (!_rightButtonDownByUs)
+                    return true;
+
+                if (InputBindingManager.IsPhysicalRightButtonDown)
+                {
+                    _rightButtonDownByUs = false;
+                    return true;
+                }
+
+                if (!Send(MOUSEEVENTF_RIGHTUP))
+                    return false;
+                _rightButtonDownByUs = false;
+                return true;
+            }
+        }
+
+        public static bool ForceRightUp()
+        {
+            lock (ClickStateLock)
+            {
+                if (!_rightButtonDownByUs)
+                    return true;
+                bool ok = Send(MOUSEEVENTF_RIGHTUP);
+                if (ok)
+                    _rightButtonDownByUs = false;
+                return ok;
+            }
         }
 
         public static void LogPointerSettingsWarningIfNeeded()
@@ -159,10 +229,16 @@ namespace Korvus.MouseMovementLibraries.StandardMouseSupport
                     if (IsLeftButtonPhysicallyDown())
                         return false;
 
-                    long injectedEventId = InputBindingManager.RegisterInjectedLeftClick(isDown: true);
+                    // When WH_MOUSE_LL is active, SendInput already carries LLMHF_INJECTED so we do not
+                    // queue a fallback token (avoiding any chance of swallowing a physical click).
+                    bool registerFallback = !InputBindingManager.IsLowLevelMouseHookActive;
+                    long injectedEventId = registerFallback
+                        ? InputBindingManager.RegisterInjectedLeftClick(isDown: true)
+                        : 0;
                     if (!Send(MOUSEEVENTF_LEFTDOWN))
                     {
-                        InputBindingManager.CancelInjectedLeftClick(injectedEventId, isDown: true);
+                        if (registerFallback)
+                            InputBindingManager.CancelInjectedLeftClick(injectedEventId, isDown: true);
                         return false;
                     }
 
@@ -173,10 +249,22 @@ namespace Korvus.MouseMovementLibraries.StandardMouseSupport
                 if (!_leftButtonDownByUs)
                     return true;
 
-                long upInjectedEventId = InputBindingManager.RegisterInjectedLeftClick(isDown: false);
+                // Never emit MOUSEEVENTF_LEFTUP while the user is physically holding the left mouse button;
+                // hand off seamlessly so their continuous spray is never interrupted.
+                if (InputBindingManager.IsPhysicalLeftButtonDown)
+                {
+                    _leftButtonDownByUs = false;
+                    return true;
+                }
+
+                bool registerUpFallback = !InputBindingManager.IsLowLevelMouseHookActive;
+                long upInjectedEventId = registerUpFallback
+                    ? InputBindingManager.RegisterInjectedLeftClick(isDown: false)
+                    : 0;
                 if (!Send(MOUSEEVENTF_LEFTUP))
                 {
-                    InputBindingManager.CancelInjectedLeftClick(upInjectedEventId, isDown: false);
+                    if (registerUpFallback)
+                        InputBindingManager.CancelInjectedLeftClick(upInjectedEventId, isDown: false);
                     return false;
                 }
 
@@ -189,10 +277,14 @@ namespace Korvus.MouseMovementLibraries.StandardMouseSupport
         {
             lock (ClickStateLock)
             {
-                long upInjectedEventId = InputBindingManager.RegisterInjectedLeftClick(isDown: false);
+                bool registerUpFallback = !InputBindingManager.IsLowLevelMouseHookActive;
+                long upInjectedEventId = registerUpFallback
+                    ? InputBindingManager.RegisterInjectedLeftClick(isDown: false)
+                    : 0;
                 if (!Send(MOUSEEVENTF_LEFTUP))
                 {
-                    InputBindingManager.CancelInjectedLeftClick(upInjectedEventId, isDown: false);
+                    if (registerUpFallback)
+                        InputBindingManager.CancelInjectedLeftClick(upInjectedEventId, isDown: false);
                     return false;
                 }
 

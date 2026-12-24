@@ -63,7 +63,7 @@ namespace Korvus
                 await Task.Delay(500);
                 await StartSmoothTransition();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 ShowMainWindowDirect();
             }
@@ -88,7 +88,7 @@ namespace Korvus
                 UpdateDynamicResources(baseColor);
                 UpdateParticleColors(baseColor);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
             }
         }
@@ -354,6 +354,8 @@ namespace Korvus
 
         private void SetupTransitionGeometry()
         {
+            if (_mainWindow == null) return;
+
             _mainWindow.Left = Left;
             _mainWindow.Top = Top;
             _mainWindow.Show();
@@ -439,7 +441,7 @@ namespace Korvus
                 ContentContainer.CacheMode = null;
                 Close();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
             }
         }
@@ -468,7 +470,7 @@ namespace Korvus
                 }
                 Close();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 Application.Current.Shutdown();
             }

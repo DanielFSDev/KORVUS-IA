@@ -33,7 +33,7 @@ namespace Visuality
             ThemeManager.ThemeChanged += OnThemeChanged;
         }
 
-        private void OnThemeChanged(object sender, System.Windows.Media.Color newColor)
+        private void OnThemeChanged(object? sender, System.Windows.Media.Color newColor)
         {
             Dispatcher.Invoke(() =>
             {

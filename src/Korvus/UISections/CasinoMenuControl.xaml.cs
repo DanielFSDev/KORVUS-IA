@@ -3,40 +3,61 @@ using Microsoft.Win32;
 using Other;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace Korvus.Controls
 {
     public partial class CasinoMenuControl : UserControl, IDisposable
     {
-        private static readonly Brush GreenOnBrush = CreateFrozenBrush(Color.FromRgb(0x16, 0xA3, 0x4A));
-        private static readonly Brush GreenBorderBrush = CreateFrozenBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
-        private static readonly Brush RedStopBrush = CreateFrozenBrush(Color.FromRgb(0xDC, 0x26, 0x26));
-        private static readonly Brush RedBorderBrush = CreateFrozenBrush(Color.FromRgb(0xEF, 0x44, 0x44));
-        private static readonly Brush AmberOffBg = CreateFrozenBrush(Color.FromArgb(0x33, 0xF5, 0x9E, 0x0B));
-        private static readonly Brush AmberBorder = CreateFrozenBrush(Color.FromArgb(0x88, 0xF5, 0x9E, 0x0B));
-        private static readonly Brush AmberOnBg = CreateFrozenBrush(Color.FromRgb(0xD9, 0x77, 0x06));
+        private static readonly CultureInfo PtBr = CultureInfo.GetCultureInfo("pt-BR");
 
-        private static readonly Brush BallRed = CreateFrozenBrush(Color.FromRgb(0xE5, 0x48, 0x4D));
-        private static readonly Brush BallBlack = CreateFrozenBrush(Color.FromRgb(0x22, 0x28, 0x34));
-        private static readonly Brush BallGreen = CreateFrozenBrush(Color.FromRgb(0x30, 0xA4, 0x6C));
-        private static readonly Brush DotConnected = CreateFrozenBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
-        private static readonly Brush DotWaiting = CreateFrozenBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
-        private static readonly Brush DotOffline = CreateFrozenBrush(Color.FromRgb(0xEF, 0x44, 0x44));
-        private static readonly Brush RowBgNormal = CreateFrozenBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
-        private static readonly Brush RowBgPinned = CreateFrozenBrush(Color.FromArgb(0x2E, 0x00, 0xF5, 0xB8));
-        private static readonly Brush RowBorderPinned = CreateFrozenBrush(Color.FromArgb(0x88, 0x00, 0xF5, 0xB8));
-        private static readonly Brush RowBorderNormal = CreateFrozenBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
-        private static readonly Brush PositiveBrush = CreateFrozenBrush(Color.FromRgb(0x4A, 0xDE, 0x80));
-        private static readonly Brush NegativeBrush = CreateFrozenBrush(Color.FromRgb(0xF8, 0x71, 0x71));
-        private static readonly Brush MutedBrush = CreateFrozenBrush(Color.FromArgb(0xAA, 0xFF, 0xFF, 0xFF));
+        private static readonly Brush TextStrong = CreateFrozenBrush(Color.FromRgb(0xF4, 0xF5, 0xF8));
+        private static readonly Brush TextSoft = CreateFrozenBrush(Color.FromRgb(0xA6, 0xAC, 0xBD));
+        private static readonly Brush TextFaint = CreateFrozenBrush(Color.FromRgb(0x7F, 0x87, 0x9B));
+        private static readonly Brush CrimsonBrush = CreateFrozenBrush(Color.FromRgb(0xEC, 0x26, 0x67));
+        private static readonly Brush MintBrush = CreateFrozenBrush(Color.FromRgb(0x2E, 0xE6, 0xB6));
+        private static readonly Brush PositiveBrush = CreateFrozenBrush(Color.FromRgb(0x34, 0xD3, 0x99));
+        private static readonly Brush NegativeBrush = CreateFrozenBrush(Color.FromRgb(0xFB, 0x71, 0x85));
+        private static readonly Brush WarningBrush = CreateFrozenBrush(Color.FromRgb(0xF5, 0xA5, 0x24));
+        private static readonly Brush InfoBrush = CreateFrozenBrush(Color.FromRgb(0x7D, 0xB7, 0xFF));
+
+        private static readonly Brush BallRed = CreateFrozenBrush(Color.FromRgb(0xD1, 0x1F, 0x4A));
+        private static readonly Brush BallBlack = CreateFrozenBrush(Color.FromRgb(0x26, 0x2B, 0x3A));
+        private static readonly Brush BallGreen = CreateFrozenBrush(Color.FromRgb(0x15, 0x80, 0x3D));
+        private static readonly Brush BoardOutside = CreateFrozenBrush(Color.FromRgb(0x19, 0x1C, 0x26));
+        private static readonly Brush RowPinned = CreateFrozenBrush(Color.FromArgb(0x26, 0xEC, 0x26, 0x67));
+
+        private static readonly Brush ChartZeroLineBrush = CreateFrozenBrush(Color.FromArgb(0x3A, 0xFF, 0xFF, 0xFF));
+        private static readonly Brush ChartGainFill = CreateFadeBrush(Color.FromRgb(0x34, 0xD3, 0x99), strongAtTop: true);
+        private static readonly Brush ChartLossFill = CreateFadeBrush(Color.FromRgb(0xFB, 0x71, 0x85), strongAtTop: false);
+
+        private static readonly FontFamily ConsoleFont = new("Consolas");
 
         private MainWindow? _mainWindow;
         private CasinoManager? _manager;
+        private readonly DispatcherTimer _sliderDebounceTimer;
+
+        private CasinoStateSnapshot? _pendingSnapshot;
+        private int _renderScheduled;
+        private IReadOnlyList<CasinoActivityEntry> _lastActivityLog = Array.Empty<CasinoActivityEntry>();
+        private string _lastRecentSpinsKey = string.Empty;
+        private string _lastTopStrategiesKey = string.Empty;
+        private string _lastActivityKey = string.Empty;
+        private string _lastBoardKey = string.Empty;
+        private readonly Dictionary<string, Border> _boardCells = new(StringComparer.OrdinalIgnoreCase);
+
+        private IReadOnlyList<int> _lastEquityCurve = Array.Empty<int>();
+        private double _lastChartWidth = -1;
+        private double _lastChartHeight = -1;
+        private bool _hasRenderedChart;
         private bool _isInitialized;
         private bool _suppressUiEvents;
+        private bool _showingConsole;
 
         public ScrollViewer CasinoMenuScrollViewer => CasinoMenu;
 
@@ -45,6 +66,16 @@ namespace Korvus.Controls
         public CasinoMenuControl()
         {
             InitializeComponent();
+            BuildBoard();
+            _sliderDebounceTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(250)
+            };
+            _sliderDebounceTimer.Tick += (_, _) =>
+            {
+                _sliderDebounceTimer.Stop();
+                CommitAutoBetSettings();
+            };
         }
 
         private static SolidColorBrush CreateFrozenBrush(Color c)
@@ -52,6 +83,92 @@ namespace Korvus.Controls
             var b = new SolidColorBrush(c);
             b.Freeze();
             return b;
+        }
+
+        private static LinearGradientBrush CreateFadeBrush(Color c, bool strongAtTop)
+        {
+            var strong = Color.FromArgb(0x4D, c.R, c.G, c.B);
+            var clear = Color.FromArgb(0x05, c.R, c.G, c.B);
+            var b = new LinearGradientBrush(strongAtTop ? strong : clear, strongAtTop ? clear : strong, 90);
+            b.Freeze();
+            return b;
+        }
+
+        // Mesa em miniatura com as mesmas chaves de aposta de RouletteCore.TableCoordsNorm.
+        private void BuildBoard()
+        {
+            BoardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+            for (int c = 0; c < 12; c++)
+                BoardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            BoardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
+            foreach (double h in new[] { 30.0, 30.0, 30.0, 26.0, 26.0 })
+                BoardGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(h) });
+
+            AddBoardCell("0", "0", BallGreen, 0, 0, rowSpan: 3);
+            for (int n = 1; n <= 36; n++)
+            {
+                AddBoardCell(
+                    n.ToString(CultureInfo.InvariantCulture),
+                    n.ToString(CultureInfo.InvariantCulture),
+                    GetColorBrush(RouletteCore.GetColor(n)),
+                    2 - ((n - 1) % 3),
+                    1 + ((n - 1) / 3));
+            }
+
+            AddBoardCell("col_3a", "2:1", BoardOutside, 0, 13);
+            AddBoardCell("col_2a", "2:1", BoardOutside, 1, 13);
+            AddBoardCell("col_1a", "2:1", BoardOutside, 2, 13);
+            AddBoardCell("duzia_1a", "1ª dúzia", BoardOutside, 3, 1, columnSpan: 4);
+            AddBoardCell("duzia_2a", "2ª dúzia", BoardOutside, 3, 5, columnSpan: 4);
+            AddBoardCell("duzia_3a", "3ª dúzia", BoardOutside, 3, 9, columnSpan: 4);
+            AddBoardCell("baixo", "1 a 18", BoardOutside, 4, 1, columnSpan: 2);
+            AddBoardCell("par", "Par", BoardOutside, 4, 3, columnSpan: 2);
+            AddBoardCell("preto", "Preto", BallBlack, 4, 5, columnSpan: 2);
+            AddBoardCell("vermelho", "Vermelho", BallRed, 4, 7, columnSpan: 2);
+            AddBoardCell("impar", "Ímpar", BoardOutside, 4, 9, columnSpan: 2);
+            AddBoardCell("alto", "19 a 36", BoardOutside, 4, 11, columnSpan: 2);
+        }
+
+        private void AddBoardCell(string key, string text, Brush background, int row, int column, int rowSpan = 1, int columnSpan = 1)
+        {
+            var cell = new Border
+            {
+                Background = background,
+                CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(2),
+                BorderBrush = Brushes.Transparent,
+                Margin = new Thickness(1.5),
+                Child = new TextBlock
+                {
+                    Text = text,
+                    Foreground = Brushes.White,
+                    FontSize = rowSpan > 1 ? 14 : (columnSpan > 1 ? 10.5 : 11.5),
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            Grid.SetRow(cell, row);
+            Grid.SetColumn(cell, column);
+            Grid.SetRowSpan(cell, rowSpan);
+            Grid.SetColumnSpan(cell, columnSpan);
+            BoardGrid.Children.Add(cell);
+            _boardCells[key] = cell;
+        }
+
+        private void RenderBoard(StrategyRecommendation rec)
+        {
+            string key = rec.IsActionable ? string.Join(',', rec.TableTargets) : string.Empty;
+            if (string.Equals(key, _lastBoardKey, StringComparison.Ordinal)) return;
+            _lastBoardKey = key;
+
+            var targets = new HashSet<string>(rec.IsActionable ? rec.TableTargets : Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            foreach (var (cellKey, cell) in _boardCells)
+            {
+                bool isTarget = targets.Contains(cellKey);
+                cell.BorderBrush = isTarget ? MintBrush : Brushes.Transparent;
+                cell.Opacity = isTarget || targets.Count == 0 ? 1.0 : 0.38;
+            }
         }
 
         public void Initialize(MainWindow mainWindow)
@@ -66,12 +183,20 @@ namespace Korvus.Controls
             PopulateStrategyDropdown();
             RefreshOnnxModelsDropdown();
             SyncControlsFromSettings(_manager.Settings);
+            _manager.Start();
             RenderSnapshot(_manager.GetSnapshot());
         }
 
         public void EmergencyDisableAutoBet()
         {
             _manager?.EmergencyDisableAutoBet("Emergency Stop");
+        }
+
+        public void StopAutoBetByHotkey()
+        {
+            if (_manager == null) return;
+            string key = _manager.Settings.AutoBetStopKey;
+            _manager.EmergencyDisableAutoBet($"Tecla {key}", notifyUser: true);
         }
 
         private ComboBoxItem CreateDarkComboItem(string content, string tag) => new()
@@ -88,11 +213,11 @@ namespace Korvus.Controls
             try
             {
                 StrategyComboBox.Items.Clear();
-                StrategyComboBox.Items.Add(CreateDarkComboItem("Automática (#1 Ranking)", string.Empty));
+                StrategyComboBox.Items.Add(CreateDarkComboItem("Automática (melhor do ranking)", string.Empty));
 
                 foreach (var (key, label) in RoulettePaperSimulator.StrategyCatalog)
                 {
-                    string shortName = label.Split(" (")[0];
+                    string shortName = CasinoDisplayText.Pretty(label.Split(" (")[0]);
                     StrategyComboBox.Items.Add(CreateDarkComboItem(shortName, key));
                 }
             }
@@ -151,20 +276,28 @@ namespace Korvus.Controls
                 SelectByTag(RankingComboBox, s.RankingMode);
                 SelectByTag(WindowComboBox, s.MovingWindow.ToString(CultureInfo.InvariantCulture));
                 SelectByTag(WarmupComboBox, s.WarmupSpins.ToString(CultureInfo.InvariantCulture));
-                SelectByTag(EngineModeComboBox, s.EngineMode == CasinoEngineMode.CasinoOnnxModel ? "Onnx" : "Native");
+                string engineTag = s.EngineMode switch
+                {
+                    CasinoEngineMode.EnsembleNativePlusOnnx => "Ensemble",
+                    CasinoEngineMode.CasinoOnnxModel => "Onnx",
+                    _ => "Native"
+                };
+                SelectByTag(EngineModeComboBox, engineTag);
 
                 AutoDelaySlider.Value = s.AutoBetDelaySeconds;
                 AutoIntervalSlider.Value = s.AutoBetClickIntervalMs;
                 AutoClicksSlider.Value = s.AutoBetClicksPerTarget;
+                AutoMaxChipsSlider.Value = Math.Clamp(s.AutoBetMaxChipsPerSpin, 0, 20);
                 AutoMaxSlider.Value = s.AutoBetMaxBetsPerSession;
                 StopWinSlider.Value = s.AutoBetStopWinUnits;
                 StopLossSlider.Value = s.AutoBetStopLossUnits;
                 MaxLossesSlider.Value = s.AutoBetMaxConsecutiveLosses;
                 ParoliProgressionCheckBox.IsChecked = s.AutoBetUseParoliProgression;
                 RequireForegroundCheckBox.IsChecked = s.AutoBetRequireForeground;
-                PauseOnMouseMoveCheckBox.IsChecked = s.AutoBetPauseOnMouseMove;
+                SelectByTag(AutoBetStopKeyComboBox, s.AutoBetStopKey);
+                _mainWindow?.UpdateCasinoAutoBetStopKey(s.AutoBetStopKey);
 
-                UpdateAutoBetSliderLabels(s);
+                UpdateAutoBetSliderLabelsFromSliders();
             }
             finally
             {
@@ -187,220 +320,613 @@ namespace Korvus.Controls
                 combo.SelectedIndex = 0;
         }
 
-        private void UpdateAutoBetSliderLabels(CasinoSettings s)
+        private void UpdateAutoBetSliderLabelsFromSliders()
         {
-            AutoDelayLabel.Text = string.Create(CultureInfo.InvariantCulture, $"Delay pós-giro: {s.AutoBetDelaySeconds:F1}s");
-            AutoIntervalLabel.Text = $"Intervalo: {s.AutoBetClickIntervalMs}ms";
-            AutoClicksLabel.Text = $"Cliques/casa: {s.AutoBetClicksPerTarget}";
-            AutoMaxLabel.Text = s.AutoBetMaxBetsPerSession == 0
-                ? "Limite giros: Ilim."
-                : $"Limite giros: {s.AutoBetMaxBetsPerSession}";
-            StopWinLabel.Text = s.AutoBetStopWinUnits == 0
-                ? "Stop-Win: Off"
-                : $"Stop-Win: +{s.AutoBetStopWinUnits} un.";
-            StopLossLabel.Text = s.AutoBetStopLossUnits == 0
-                ? "Stop-Loss: Off"
-                : $"Stop-Loss: -{s.AutoBetStopLossUnits} un.";
-            MaxLossesLabel.Text = s.AutoBetMaxConsecutiveLosses == 0
-                ? "Stop erros seg.: Off"
-                : $"Stop erros seg.: {s.AutoBetMaxConsecutiveLosses}";
+            double delay = AutoDelaySlider.Value;
+            int interval = (int)Math.Round(AutoIntervalSlider.Value);
+            int clicks = (int)Math.Round(AutoClicksSlider.Value);
+            int maxChips = (int)Math.Round(AutoMaxChipsSlider.Value);
+            int maxBets = (int)Math.Round(AutoMaxSlider.Value);
+            int stopWin = (int)Math.Round(StopWinSlider.Value);
+            int stopLoss = (int)Math.Round(StopLossSlider.Value);
+            int maxLosses = (int)Math.Round(MaxLossesSlider.Value);
+
+            AutoDelayLabel.Text = $"{delay.ToString("0.0", PtBr)} s";
+            AutoIntervalLabel.Text = $"{interval} ms";
+            AutoClicksLabel.Text = clicks.ToString(PtBr);
+            AutoMaxChipsLabel.Text = maxChips == 0 ? "Sem limite" : $"{maxChips} fichas";
+            AutoMaxLabel.Text = maxBets == 0 ? "Sem limite" : maxBets.ToString(PtBr);
+            StopWinLabel.Text = stopWin == 0 ? "Não parar" : $"+{stopWin} un.";
+            StopLossLabel.Text = stopLoss == 0 ? "Não parar" : $"-{stopLoss} un.";
+            MaxLossesLabel.Text = maxLosses == 0 ? "Não parar" : maxLosses.ToString(PtBr);
         }
 
         private void OnCasinoStateUpdated(CasinoStateSnapshot snapshot)
         {
-            Dispatcher.BeginInvoke(() => RenderSnapshot(snapshot));
+            // Coalesce rapid snapshots so the UI thread always renders the latest state without backlogging.
+            Interlocked.Exchange(ref _pendingSnapshot, snapshot);
+            if (Interlocked.CompareExchange(ref _renderScheduled, 1, 0) != 0)
+                return;
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                Interlocked.Exchange(ref _renderScheduled, 0);
+                var latest = Interlocked.Exchange(ref _pendingSnapshot, null);
+                if (latest != null)
+                    RenderSnapshot(latest);
+            }, DispatcherPriority.Background);
         }
 
         private void RenderSnapshot(CasinoStateSnapshot snap)
         {
-            // Reader toggle button & connection dot
-            if (snap.IsRunning)
-            {
-                ToggleReaderButton.Content = "Desativar Leitor";
-                ToggleReaderButton.Background = RedStopBrush;
-                ToggleReaderButton.BorderBrush = RedBorderBrush;
-                ConnectionDot.Fill = snap.IsWindowConnected ? DotConnected : DotWaiting;
-            }
-            else
-            {
-                ToggleReaderButton.Content = "Ativar Leitor";
-                ToggleReaderButton.Background = GreenOnBrush;
-                ToggleReaderButton.BorderBrush = GreenBorderBrush;
-                ConnectionDot.Fill = DotOffline;
-            }
+            var settings = _manager?.Settings;
 
-            // Auto-bet button
-            if (snap.AutoBetEnabled)
-            {
-                ToggleAutoBetButton.Content = "Auto-Aposta: ON";
-                ToggleAutoBetButton.Background = AmberOnBg;
-                ToggleAutoBetButton.BorderBrush = RedBorderBrush;
-            }
-            else
-            {
-                ToggleAutoBetButton.Content = "Auto-Aposta: OFF";
-                ToggleAutoBetButton.Background = AmberOffBg;
-                ToggleAutoBetButton.BorderBrush = AmberBorder;
-            }
+            // Barra fixa
+            ToggleReaderButton.Tag = snap.IsRunning ? "on" : "off";
+            ToggleReaderButton.Content = snap.IsRunning ? "Desligar" : "Ligar leitor";
+            ConnectionDot.Fill = !snap.IsRunning ? TextFaint : (snap.IsWindowConnected ? PositiveBrush : WarningBrush);
+            ReaderStateText.Text = !snap.IsRunning
+                ? "Leitor desligado"
+                : (snap.IsWindowConnected ? "Lendo a mesa" : "Procurando o jogo");
+            AimStateText.Text = snap.IsRunning ? "Mira pausada" : "Mira livre";
+            ReaderStatusPanel.ToolTip = snap.WindowInfo;
 
-            WindowStatusText.Text = snap.WindowInfo;
-            EngineStatusText.Text = snap.EngineStatus;
+            // Modos
+            ToggleSimulationButton.Tag = snap.SimulationModeEnabled ? "on" : "off";
+            SimulationStatusLineText.Text = snap.SimulationModeEnabled || !snap.SimulationStatus.StartsWith("Desativado", StringComparison.Ordinal)
+                ? CasinoDisplayText.ShortStatus(CasinoDisplayText.Pretty(snap.SimulationStatus))
+                : "Banca virtual, sem cliques";
+            SimulationStatusLineText.ToolTip = SimulationStatusLineText.Text;
+
+            string autoTag = snap.AutoBetEnabled ? "on" : "off";
+            ToggleAutoBetButton.Tag = autoTag;
+            ToggleAutoBetPanelButton.Tag = autoTag;
+            string autoStatus = string.Equals(snap.AutoBetStatus, "Desativado", StringComparison.Ordinal)
+                ? "Desligada"
+                : CasinoDisplayText.ShortStatus(snap.AutoBetStatus);
+            AutoBetTileStatusText.Text = autoStatus;
+            AutoBetTileStatusText.ToolTip = autoStatus;
+            AutoBetHeadlineText.Text = snap.AutoBetEnabled ? "Ligada" : "Desligada";
+            string autoDetail = string.Equals(autoStatus, "Desligada", StringComparison.Ordinal)
+                ? "Clica na mesa de verdade quando ligada"
+                : autoStatus;
             AutoBetStatusText.Text = snap.AutoBetsExecuted > 0
-                ? $"{snap.AutoBetStatus} • Total: {snap.AutoBetsExecuted}"
-                : snap.AutoBetStatus;
+                ? $"{autoDetail} ({snap.AutoBetsExecuted} apostas na sessão)"
+                : autoDetail;
 
+            // Placar: virtual enquanto a simulação está ligada, real no resto do tempo
             var rs = snap.RealBetStats;
-            double realHitPct = rs.BetsSettled > 0 ? (100.0 * rs.Hits / rs.BetsSettled) : 0.0;
-            string pendingTag = rs.HasPendingBet ? " (aposta ativa)" : "";
-            RealAutoBetScoreText.Text = string.Create(
-                CultureInfo.InvariantCulture,
-                $"Placar Real: {rs.Hits}/{rs.BetsSettled} ({realHitPct:F1}%) • Saldo: {(rs.NetUnits >= 0 ? "+" : "")}{rs.NetUnits} un. • Erros seg.: {rs.ConsecutiveLosses} • Paroli: {rs.CurrentParoliMultiplier}x{pendingTag}");
-            RealAutoBetScoreText.Foreground = rs.NetUnits > 0 ? PositiveBrush : (rs.NetUnits < 0 ? NegativeBrush : Brushes.White);
+            RealNetText.Text = $"{FormatSigned(rs.NetUnits)} un.";
+            RealNetText.Foreground = GetSignBrush(rs.NetUnits);
+            RealHitsText.Text = $"{rs.Hits} de {rs.BetsSettled}";
+            RealLossesText.Text = rs.ConsecutiveLosses.ToString(PtBr);
+            RealParoliText.Text = $"{rs.CurrentParoliMultiplier}x";
 
-            // Live previews
-            if (snap.WindowPreview != null)
+            bool showVirtual = snap.SimulationModeEnabled && snap.SummarySource == CasinoSummarySource.VirtualLive;
+            int liveNet = showVirtual ? snap.SessionSummary.NetUnits : rs.NetUnits;
+            int liveHits = showVirtual ? snap.SessionSummary.Hits : rs.Hits;
+            int liveBets = showVirtual ? snap.SessionSummary.BetsSettled : rs.BetsSettled;
+            LiveScoreLabel.Text = showVirtual ? "Saldo virtual" : "Saldo real";
+            LiveScoreHitsText.Text = liveBets == 0 ? "Nenhuma aposta" : $"{liveHits} de {liveBets} acertos";
+            LiveScoreValueText.Text = FormatSigned(liveNet);
+            LiveScoreValueText.Foreground = GetSignBrush(liveNet);
+
+            EngineStatusText.Text = snap.EngineStatus;
+            EngineStatusText.ToolTip = snap.EngineStatus;
+
+            _lastActivityLog = snap.ActivityLog;
+            RenderActivityConsole(snap.ActivityLog);
+
+            RenderSessionSummary(snap);
+
+            // Prévia da mesa
+            bool previewWanted = settings?.ShowLivePreview != false;
+            if (snap.WindowPreview != null && previewWanted)
             {
-                GamePreviewImage.Source = snap.WindowPreview;
+                GamePreviewBrush.ImageSource = snap.WindowPreview;
                 GamePreviewPlaceholder.Visibility = Visibility.Collapsed;
             }
-            else if (!snap.IsRunning || !snap.IsWindowConnected)
+            else if (!snap.IsRunning || !snap.IsWindowConnected || !previewWanted)
             {
-                GamePreviewImage.Source = null;
+                GamePreviewBrush.ImageSource = null;
+                GamePreviewPlaceholder.Text = !previewWanted
+                    ? "Prévia desligada em Ajustes"
+                    : (snap.IsRunning ? "Procurando a janela do jogo" : "Abra o ROB RUN e ligue o leitor para ver a mesa");
                 GamePreviewPlaceholder.Visibility = Visibility.Visible;
             }
 
-            if (snap.RoiPreview != null)
-                RoiPreviewImage.Source = snap.RoiPreview;
-            else if (!snap.IsRunning)
-                RoiPreviewImage.Source = null;
+            if (snap.RoiPreview != null && previewWanted)
+                RoiPreviewBrush.ImageSource = snap.RoiPreview;
+            else if (!snap.IsRunning || !previewWanted)
+                RoiPreviewBrush.ImageSource = null;
+            RoiPreviewFrame.Visibility = RoiPreviewBrush.ImageSource != null && GamePreviewBrush.ImageSource != null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
 
-            // Last spin badge
+            // Último giro
             if (snap.LastSpin != null)
             {
                 LastSpinNumberText.Text = snap.LastSpin.Number.ToString(CultureInfo.InvariantCulture);
                 LastSpinBadge.Background = GetColorBrush(snap.LastSpin.Color);
-                LastSpinDetailText.Text = $"{snap.LastSpin.Color} • {snap.LastSpin.Parity} • {snap.LastSpin.Dozen} dúzia";
-                SpinCountersText.Text = $"Giros: {snap.TotalSpins} (Sessão: {snap.SessionSpins}) • Conf: {snap.LastSpin.Confidence:P0}";
+                LastSpinTitleText.Text = snap.LastSpin.Color;
+                LastSpinDetailText.Text = CasinoDisplayText.DescribeSpin(snap.LastSpin);
+                LastSpinConfidenceText.Text = $"{snap.LastSpin.Timestamp:HH:mm:ss}, leitura {(snap.LastSpin.Confidence * 100).ToString("F0", PtBr)}%";
+                LastSpinConfidenceText.ToolTip = $"Giro {snap.LastSpin.Round}. O percentual é a confiança da leitura.";
+                snap.RecentSpinOutcomes.TryGetValue(snap.LastSpin.Round, out var lastOutcome);
+                LastSpinOutcomeText.Text = lastOutcome?.Hit switch
+                {
+                    true => $"Acertou {FormatSigned(lastOutcome.NetUnits)}",
+                    false => $"Errou {FormatSigned(lastOutcome.NetUnits)}",
+                    _ => string.Empty
+                };
+                LastSpinOutcomeText.Foreground = GetOutcomeBrush(lastOutcome);
+                LastSpinOutcomeText.ToolTip = DescribeOutcome(lastOutcome);
             }
             else
             {
                 LastSpinNumberText.Text = "—";
                 LastSpinBadge.Background = BallBlack;
-                LastSpinDetailText.Text = "Sem leitura ainda";
-                SpinCountersText.Text = $"Giros: {snap.TotalSpins} (Sessão: {snap.SessionSpins})";
+                LastSpinTitleText.Text = "Sem leitura";
+                LastSpinDetailText.Text = "Aguardando giro";
+                LastSpinConfidenceText.Text = string.Empty;
+                LastSpinOutcomeText.Text = string.Empty;
+            }
+            SpinCountersText.Text = $"{snap.SessionSpins} giros na sessão, {snap.TotalSpins} ao todo";
+
+            // Últimos números (só redesenha quando muda, para não quebrar as dicas)
+            string recentKey = BuildRecentSpinsKey(snap.RecentSpins, snap.RecentSpinOutcomes);
+            if (!string.Equals(recentKey, _lastRecentSpinsKey, StringComparison.Ordinal))
+            {
+                _lastRecentSpinsKey = recentKey;
+                RecentSpinsPanel.Children.Clear();
+                int hits = 0;
+                int judged = 0;
+                foreach (var r in snap.RecentSpins)
+                {
+                    snap.RecentSpinOutcomes.TryGetValue(r.Round, out var outcome);
+                    if (outcome?.Hit != null) judged++;
+                    if (outcome?.Hit == true) hits++;
+                    RecentSpinsPanel.Children.Add(BuildSpinTile(r, outcome, RecentSpinsPanel.Children.Count));
+                }
+
+                RecentOutcomesSummaryText.Text = judged > 0
+                    ? $"{hits} de {judged} indicações certas"
+                    : "Sem indicações ainda";
             }
 
-            // Recent spins strip
-            RecentSpinsPanel.Children.Clear();
-            foreach (var r in snap.RecentSpins)
+            // Palpite
+            var rec = snap.ActiveRecommendation;
+            ActiveStrategyTitle.Text = CasinoDisplayText.Pretty(rec.Name);
+            ActiveStrategyCount.Text = rec.IsActionable
+                ? (rec.TableTargets.Count == 1 ? "1 casa" : $"{rec.TableTargets.Count} casas")
+                : string.Empty;
+            ActiveStrategyTargets.Text = CasinoDisplayText.Pretty(rec.TargetDescription);
+            ActiveStrategyTargets.ToolTip = ActiveStrategyTargets.Text;
+            RenderBoard(rec);
+
+            // Ranking (só redesenha quando muda, para não quebrar cliques e dicas)
+            string pinnedKey = settings?.PinnedStrategyKey ?? string.Empty;
+            string topKey = BuildTopStrategiesKey(snap.TopStrategies, pinnedKey) + "|" + rec.Key;
+            if (!string.Equals(topKey, _lastTopStrategiesKey, StringComparison.Ordinal))
             {
-                var pill = new Border
+                _lastTopStrategiesKey = topKey;
+                TopStrategiesPanel.Children.Clear();
+                int rank = 1;
+                foreach (var st in snap.TopStrategies)
                 {
-                    Width = 24,
-                    Height = 22,
-                    CornerRadius = new CornerRadius(5),
-                    Background = GetColorBrush(r.Color),
-                    Margin = new Thickness(0, 0, 4, 4),
-                    ToolTip = $"#{r.Round} • {r.Number} ({r.Color}) às {r.Timestamp:HH:mm:ss} • conf {r.Confidence:P0}",
-                    Child = new TextBlock
-                    {
-                        Text = r.Number.ToString(CultureInfo.InvariantCulture),
-                        Foreground = Brushes.White,
-                        FontSize = 10.5,
-                        FontWeight = FontWeights.Bold,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                };
-                RecentSpinsPanel.Children.Add(pill);
+                    bool isPinned = string.Equals(pinnedKey, st.Key, StringComparison.OrdinalIgnoreCase);
+                    bool isActive = rec.IsActionable && string.Equals(rec.Key, st.Key, StringComparison.OrdinalIgnoreCase);
+                    TopStrategiesPanel.Children.Add(BuildStrategyRow(st, rank++, isPinned, isActive));
+                }
             }
+        }
 
-            // Active recommendation
-            ActiveStrategyTitle.Text = snap.ActiveRecommendation.IsActionable
-                ? $"Indicação: {snap.ActiveRecommendation.Name} ({snap.ActiveRecommendation.TableTargets.Count} alvos)"
-                : $"Indicação: {snap.ActiveRecommendation.Name}";
-            ActiveStrategyTargets.Text = snap.ActiveRecommendation.TargetDescription;
-
-            // Top 6 strategies list
-            TopStrategiesPanel.Children.Clear();
-            string pinnedKey = _manager?.Settings.PinnedStrategyKey ?? string.Empty;
-            int rank = 1;
-            foreach (var st in snap.TopStrategies)
+        // Número lido com a marca de acerto ou erro da indicação embaixo.
+        private StackPanel BuildSpinTile(RouletteSpinRow r, CasinoSpinOutcome? outcome, int age)
+        {
+            var tile = new StackPanel
             {
-                bool isPinned = string.Equals(pinnedKey, st.Key, StringComparison.OrdinalIgnoreCase);
-                int profit = st.Balance - RouletteCore.InitialBankroll;
-                double roiPct = RouletteCore.GetRoi(st) * 100.0;
-                double hitPct = RouletteCore.GetHitRate(st) * 100.0;
-
-                var rowGrid = new Grid();
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var rankTxt = new TextBlock
+                Margin = new Thickness(0, 0, 4, 0),
+                // Do mais novo para o mais antigo: os últimos vão apagando.
+                Opacity = Math.Max(0.55, 1.0 - 0.03 * age),
+                Background = Brushes.Transparent,
+                ToolTip = $"Giro {r.Round}: {r.Number} {r.Color.ToLower(PtBr)}, às {r.Timestamp:HH:mm:ss}\n{DescribeOutcome(outcome)}"
+            };
+            tile.Children.Add(new Border
+            {
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(13),
+                Background = GetColorBrush(r.Color),
+                Child = new TextBlock
                 {
-                    Text = isPinned ? "★" : $"#{rank}",
-                    Foreground = isPinned ? PositiveBrush : MutedBrush,
-                    FontSize = 11,
-                    FontWeight = FontWeights.Bold,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                Grid.SetColumn(rankTxt, 0);
-
-                var nameTxt = new TextBlock
-                {
-                    Text = st.ShortName,
+                    Text = r.Number.ToString(CultureInfo.InvariantCulture),
                     Foreground = Brushes.White,
                     FontSize = 11,
-                    FontWeight = isPinned ? FontWeights.Bold : FontWeights.Normal,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+            tile.Children.Add(new TextBlock
+            {
+                Text = outcome?.Hit switch { true => "✓", false => "✕", _ => "·" },
+                Foreground = GetOutcomeBrush(outcome),
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            return tile;
+        }
+
+        private static Brush GetOutcomeBrush(CasinoSpinOutcome? outcome) => outcome?.Hit switch
+        {
+            true => PositiveBrush,
+            false => NegativeBrush,
+            _ => TextFaint
+        };
+
+        private static string DescribeOutcome(CasinoSpinOutcome? outcome)
+        {
+            if (outcome?.Hit == null) return "Sem indicação neste giro";
+            string result = outcome.Hit == true ? "Acertou" : "Errou";
+            return $"{result} ({FormatSigned(outcome.NetUnits)} un.) com {CasinoDisplayText.Pretty(outcome.StrategyName)}\n{CasinoDisplayText.Pretty(outcome.TargetDescription)}";
+        }
+
+        private Button BuildStrategyRow(StrategyState st, int rank, bool isPinned, bool isActive)
+        {
+            int profit = st.Balance - RouletteCore.InitialBankroll;
+            double roiPct = RouletteCore.GetRoi(st) * 100.0;
+            double hitPct = RouletteCore.GetHitRate(st) * 100.0;
+
+            var grid = new Grid();
+            foreach (var width in new[] { new GridLength(26), new GridLength(1, GridUnitType.Star), new GridLength(110), new GridLength(80), new GridLength(86) })
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+
+            void AddCell(int column, string text, Brush brush, bool bold = false, bool right = true)
+            {
+                var cell = new TextBlock
+                {
+                    Text = text,
+                    Foreground = brush,
+                    FontSize = 12,
+                    FontWeight = bold ? FontWeights.Bold : FontWeights.Normal,
+                    HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left,
                     VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
-                Grid.SetColumn(nameTxt, 1);
+                Grid.SetColumn(cell, column);
+                grid.Children.Add(cell);
+            }
 
-                var roiTxt = new TextBlock
+            string name = CasinoDisplayText.Pretty(st.ShortName);
+            AddCell(0, isPinned ? "★" : rank.ToString(PtBr), isPinned ? CrimsonBrush : TextFaint, bold: true, right: false);
+            AddCell(1, isActive ? $"{name} (em uso)" : name, isActive ? MintBrush : TextStrong, bold: isActive || isPinned, right: false);
+            AddCell(2, $"{hitPct.ToString("F0", PtBr)}% ({st.Hits} de {st.Bets})", TextSoft);
+            AddCell(3, $"{(roiPct > 0 ? "+" : "")}{roiPct.ToString("F1", PtBr)}%", GetSignBrush(roiPct));
+            AddCell(4, $"{(profit > 0 ? "+" : "")}{profit.ToString("N0", PtBr)}", GetSignBrush(profit), bold: true);
+
+            var row = new Button
+            {
+                Style = (Style)FindResource("RankRow"),
+                Content = grid,
+                ToolTip = isPinned ? "Clique para voltar à escolha automática" : "Clique para usar sempre esta estratégia"
+            };
+            if (isPinned)
+                row.Background = RowPinned;
+            string capturedKey = st.Key;
+            row.Click += (_, _) => TogglePinStrategy(capturedKey);
+            return row;
+        }
+
+        private static string FormatSigned(int value) => value > 0 ? $"+{value.ToString("N0", PtBr)}" : value.ToString("N0", PtBr);
+
+        private static Brush GetSignBrush(double value) =>
+            value > 0 ? PositiveBrush : (value < 0 ? NegativeBrush : TextStrong);
+
+        private void RenderActivityConsole(IReadOnlyList<CasinoActivityEntry> entries)
+        {
+            string key = entries.Count == 0
+                ? "empty"
+                : $"{entries.Count}|{entries[^1].Timestamp.Ticks}|{entries[^1].Tag}|{entries[^1].Message}";
+            if (string.Equals(key, _lastActivityKey, StringComparison.Ordinal))
+                return;
+            _lastActivityKey = key;
+
+            ActivityConsoleList.Children.Clear();
+            foreach (var entry in entries)
+            {
+                Brush tagBrush = entry.Level switch
                 {
-                    Text = string.Create(CultureInfo.InvariantCulture, $"ROI {(roiPct >= 0 ? "+" : "")}{roiPct:F1}% • {hitPct:F0}% ({st.Hits}/{st.Bets})"),
-                    Foreground = MutedBrush,
-                    FontSize = 10.5,
-                    Margin = new Thickness(8, 0, 10, 0),
-                    VerticalAlignment = VerticalAlignment.Center
+                    "success" => PositiveBrush,
+                    "warn" => WarningBrush,
+                    "error" => NegativeBrush,
+                    _ => entry.Tag == "GIRO" ? TextStrong : InfoBrush
                 };
-                Grid.SetColumn(roiTxt, 2);
 
-                var profitTxt = new TextBlock
+                var line = new TextBlock
                 {
-                    Text = $"{(profit >= 0 ? "+" : "")}{profit:N0}",
-                    Foreground = profit >= 0 ? PositiveBrush : NegativeBrush,
+                    FontFamily = ConsoleFont,
                     FontSize = 11,
-                    FontWeight = FontWeights.Bold,
-                    VerticalAlignment = VerticalAlignment.Center
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 8, 5)
                 };
-                Grid.SetColumn(profitTxt, 3);
+                line.Inlines.Add(new System.Windows.Documents.Run($"{entry.Timestamp:HH:mm:ss}  ") { Foreground = TextFaint });
+                line.Inlines.Add(new System.Windows.Documents.Run($"{entry.Tag,-8}") { Foreground = tagBrush, FontWeight = FontWeights.Bold });
+                line.Inlines.Add(new System.Windows.Documents.Run(entry.Message) { Foreground = TextSoft });
+                ActivityConsoleList.Children.Add(line);
+            }
 
-                rowGrid.Children.Add(rankTxt);
-                rowGrid.Children.Add(nameTxt);
-                rowGrid.Children.Add(roiTxt);
-                rowGrid.Children.Add(profitTxt);
+            ConsoleFooterText.Text = entries.Count == 1 ? "1 evento" : $"{entries.Count} eventos (guarda os últimos 150)";
+            if (_showingConsole)
+                ConsoleScrollViewer.ScrollToEnd();
+        }
 
-                string capturedKey = st.Key;
-                var rowBorder = new Border
-                {
-                    Background = isPinned ? RowBgPinned : RowBgNormal,
-                    BorderBrush = isPinned ? RowBorderPinned : RowBorderNormal,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(8, 5, 8, 5),
-                    Margin = new Thickness(0, 0, 0, 4),
-                    Cursor = System.Windows.Input.Cursors.Hand,
-                    ToolTip = isPinned ? "Clique para voltar ao modo Automático (#1)" : "Clique para fixar esta estratégia",
-                    Child = rowGrid
-                };
-                rowBorder.MouseLeftButtonUp += (_, _) => TogglePinStrategy(capturedKey);
+        private static string BuildRecentSpinsKey(
+            IReadOnlyList<RouletteSpinRow> spins,
+            IReadOnlyDictionary<int, CasinoSpinOutcome> outcomes)
+        {
+            if (spins.Count == 0) return string.Empty;
+            var sb = new StringBuilder(spins.Count * 12);
+            for (int i = 0; i < spins.Count; i++)
+            {
+                var s = spins[i];
+                char o = outcomes.TryGetValue(s.Round, out var outc)
+                    ? (outc.Hit == true ? 'H' : (outc.Hit == false ? 'M' : 'N'))
+                    : '-';
+                sb.Append(s.Round).Append(':').Append(s.Number).Append(':').Append(o).Append(';');
+            }
+            return sb.ToString();
+        }
 
-                TopStrategiesPanel.Children.Add(rowBorder);
-                rank++;
+        private static string BuildTopStrategiesKey(IReadOnlyList<StrategyState> strategies, string pinnedKey)
+        {
+            var sb = new StringBuilder(192);
+            sb.Append(pinnedKey).Append('|');
+            for (int i = 0; i < strategies.Count; i++)
+            {
+                var s = strategies[i];
+                sb.Append(s.Key).Append(':').Append(s.Balance).Append(':').Append(s.Hits).Append('/').Append(s.Bets).Append(';');
+            }
+            return sb.ToString();
+        }
+
+        private void Tab_Checked(object sender, RoutedEventArgs e)
+        {
+            // Dispara também durante o InitializeComponent, antes de os painéis existirem.
+            if (ConsolePanel == null) return;
+
+            FrameworkElement active = TabPerformance.IsChecked == true ? PerformancePanel
+                : TabAutoBet.IsChecked == true ? AutoBetPanel
+                : TabSettings.IsChecked == true ? SettingsPanel
+                : TabConsole.IsChecked == true ? ConsolePanel
+                : LivePanel;
+
+            foreach (var panel in new FrameworkElement[] { LivePanel, PerformancePanel, AutoBetPanel, SettingsPanel, ConsolePanel })
+                panel.Visibility = ReferenceEquals(panel, active) ? Visibility.Visible : Visibility.Collapsed;
+
+            _showingConsole = ReferenceEquals(active, ConsolePanel);
+            CasinoMenu.ScrollToTop();
+            if (_showingConsole)
+                ConsoleScrollViewer.ScrollToEnd();
+
+            if (SystemParameters.ClientAreaAnimation)
+                active.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(130)) { FillBehavior = FillBehavior.Stop });
+        }
+
+        // O console ocupa a altura livre, para rolar só a lista e não a página.
+        private void CasinoMenu_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (ConsoleBox != null)
+                ConsoleBox.Height = Math.Max(180, e.NewSize.Height - 54);
+        }
+
+        private void CopyConsoleButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_lastActivityLog.Count == 0) return;
+            var sb = new StringBuilder();
+            foreach (var entry in _lastActivityLog)
+                sb.AppendLine($"[{entry.Timestamp:HH:mm:ss}] [{entry.Tag}] {entry.Message}");
+            try
+            {
+                Clipboard.SetText(sb.ToString());
+                LogManager.Log(LogManager.LogLevel.Info, "[Cassino] Log do Console de Atividade copiado.", true, 2000);
+            }
+            catch { }
+        }
+
+        private void ClearConsoleButton_Click(object sender, RoutedEventArgs e)
+        {
+            _manager?.ClearActivityLog();
+        }
+
+        private void RenderSessionSummary(CasinoStateSnapshot snap)
+        {
+            _suppressUiEvents = true;
+            try
+            {
+                SelectByTag(SummarySourceComboBox, snap.SummarySource.ToString());
+            }
+            finally
+            {
+                _suppressUiEvents = false;
+            }
+
+            var sum = snap.SessionSummary;
+            SummarySourceSubtitleText.Text = sum.SourceLabel.Replace("CSV • ", string.Empty, StringComparison.Ordinal);
+
+            SummaryNetProfitText.Text = $"{FormatSigned(sum.NetUnits)} un.";
+            SummaryNetProfitText.Foreground = GetSignBrush(sum.NetUnits);
+            SummaryRoiText.Text = $"Retorno {(sum.RoiPct > 0 ? "+" : "")}{sum.RoiPct.ToString("F1", PtBr)}%";
+
+            SummaryHitRateText.Text = $"{sum.HitRatePct.ToString("F1", PtBr)}%";
+            SummaryHitsRatioText.Text = $"{sum.Hits} de {sum.BetsSettled} apostas";
+
+            SummaryStreaksText.Text = $"{sum.MaxWinStreak} V · {sum.MaxLossStreak} D";
+            SummaryStreaksText.ToolTip = "Vitórias e derrotas seguidas";
+            SummaryCurrentStreakText.Text = sum.CurrentStreak switch
+            {
+                > 0 => $"Atual: {sum.CurrentStreak} V",
+                < 0 => $"Atual: {Math.Abs(sum.CurrentStreak)} D",
+                _ => "Atual: nenhuma"
+            };
+
+            SummaryDrawdownText.Text = sum.MaxDrawdownUnits > 0 ? $"-{sum.MaxDrawdownUnits.ToString("N0", PtBr)} un." : "0 un.";
+            SummaryParoliText.Text = sum.HasPendingBet
+                ? $"Paroli {sum.CurrentParoliMultiplier}x, aposta em curso"
+                : $"Paroli {sum.CurrentParoliMultiplier}x";
+
+            SummaryStopReasonText.Text = sum.StopReason ?? string.Empty;
+            SummaryStopReasonText.Visibility = string.IsNullOrEmpty(sum.StopReason) ? Visibility.Collapsed : Visibility.Visible;
+
+            bool curveChanged = !_hasRenderedChart || !AreCurvesEqual(_lastEquityCurve, sum.EquityCurve);
+            _lastEquityCurve = sum.EquityCurve;
+            if (curveChanged)
+                RenderEquityChart(_lastEquityCurve, forceRedraw: true);
+        }
+
+        private static bool AreCurvesEqual(IReadOnlyList<int>? a, IReadOnlyList<int>? b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+
+        private void RenderEquityChart(IReadOnlyList<int> curve, bool forceRedraw = false)
+        {
+            double w = EquityChartCanvas.ActualWidth;
+            double h = EquityChartCanvas.ActualHeight;
+            if (!forceRedraw && _hasRenderedChart &&
+                Math.Abs(w - _lastChartWidth) < 0.5 &&
+                Math.Abs(h - _lastChartHeight) < 0.5)
+            {
+                return;
+            }
+
+            _lastChartWidth = w;
+            _lastChartHeight = h;
+            _hasRenderedChart = true;
+
+            EquityChartCanvas.Children.Clear();
+
+            if (curve == null || curve.Count < 2)
+            {
+                EquityChartRangeText.Text = string.Empty;
+                EquityChartEmptyText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            EquityChartEmptyText.Visibility = Visibility.Collapsed;
+
+            int minVal = 0;
+            int maxVal = 0;
+            for (int i = 0; i < curve.Count; i++)
+            {
+                if (curve[i] < minVal) minVal = curve[i];
+                if (curve[i] > maxVal) maxVal = curve[i];
+            }
+
+            EquityChartRangeText.Text = $"Banca em {curve.Count - 1} apostas: entre {FormatSigned(minVal)} e {FormatSigned(maxVal)} un.";
+
+            if (w < 20 || h < 20)
+                return;
+
+            const double padX = 4;
+            const double padY = 6;
+            double plotW = Math.Max(1, w - padX * 2);
+            double plotH = Math.Max(1, h - padY * 2);
+            double range = Math.Max(1, maxVal - minVal);
+
+            double MapY(double val) => padY + ((maxVal - val) / range) * plotH;
+            double zeroY = MapY(0);
+
+            var zeroLine = new System.Windows.Shapes.Line
+            {
+                X1 = padX,
+                X2 = w - padX,
+                Y1 = zeroY,
+                Y2 = zeroY,
+                Stroke = ChartZeroLineBrush,
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 3, 3 }
+            };
+            EquityChartCanvas.Children.Add(zeroLine);
+
+            var points = new PointCollection(curve.Count);
+            var fillPoints = new PointCollection(curve.Count + 2);
+            fillPoints.Add(new Point(padX, zeroY));
+
+            for (int i = 0; i < curve.Count; i++)
+            {
+                double x = padX + (plotW * i / Math.Max(1, curve.Count - 1));
+                double y = MapY(curve[i]);
+                var pt = new Point(x, y);
+                points.Add(pt);
+                fillPoints.Add(pt);
+            }
+
+            fillPoints.Add(new Point(padX + plotW, zeroY));
+
+            int lastVal = curve[^1];
+            Brush strokeBrush = lastVal > 0 ? PositiveBrush : (lastVal < 0 ? NegativeBrush : TextSoft);
+            Brush fillBrush = lastVal >= 0 ? ChartGainFill : ChartLossFill;
+
+            var area = new System.Windows.Shapes.Polygon
+            {
+                Points = fillPoints,
+                Fill = fillBrush,
+                StrokeThickness = 0
+            };
+            EquityChartCanvas.Children.Add(area);
+
+            var line = new System.Windows.Shapes.Polyline
+            {
+                Points = points,
+                Stroke = strokeBrush,
+                StrokeThickness = 2,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+            EquityChartCanvas.Children.Add(line);
+
+            Point lastPt = points[^1];
+            var dot = new System.Windows.Shapes.Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = strokeBrush
+            };
+            Canvas.SetLeft(dot, lastPt.X - 3);
+            Canvas.SetTop(dot, lastPt.Y - 3);
+            EquityChartCanvas.Children.Add(dot);
+        }
+
+        private void EquityChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            RenderEquityChart(_lastEquityCurve);
+        }
+
+        private void ToggleSimulationButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_manager == null) return;
+            if (!_manager.IsRunning && !_manager.SimulationModeEnabled)
+            {
+                LogManager.Log(LogManager.LogLevel.Warning, "Ative o Leitor de Cassino antes de ligar o Modo Simulação.", true, 3000);
+                return;
+            }
+            _manager.SetSimulationModeEnabled(!_manager.SimulationModeEnabled);
+        }
+
+        private void SummarySourceComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressUiEvents || _manager == null) return;
+            string tag = (SummarySourceComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "CsvAllHistory";
+            if (Enum.TryParse<CasinoSummarySource>(tag, ignoreCase: true, out var source))
+            {
+                _manager.SetSummarySource(source);
             }
         }
 
@@ -484,11 +1010,16 @@ namespace Korvus.Controls
             if (_suppressUiEvents || _manager == null) return;
 
             string tag = (EngineModeComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Native";
-            var mode = tag == "Onnx" ? CasinoEngineMode.CasinoOnnxModel : CasinoEngineMode.NativeRouletteTemplate;
+            var mode = tag switch
+            {
+                "Ensemble" => CasinoEngineMode.EnsembleNativePlusOnnx,
+                "Onnx" => CasinoEngineMode.CasinoOnnxModel,
+                _ => CasinoEngineMode.NativeRouletteTemplate
+            };
             string selectedModel = (CasinoOnnxModelComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? string.Empty;
 
             bool ok = _manager.SelectEngineMode(mode, selectedModel, out string status);
-            if (!ok && mode == CasinoEngineMode.CasinoOnnxModel)
+            if (!ok && mode is CasinoEngineMode.CasinoOnnxModel or CasinoEngineMode.EnsembleNativePlusOnnx)
             {
                 LogManager.Log(LogManager.LogLevel.Warning, status, true, 4000);
             }
@@ -502,9 +1033,9 @@ namespace Korvus.Controls
             if (string.IsNullOrWhiteSpace(selectedModel))
                 return;
 
-            if (_manager.Settings.EngineMode == CasinoEngineMode.CasinoOnnxModel)
+            if (_manager.Settings.EngineMode is CasinoEngineMode.CasinoOnnxModel or CasinoEngineMode.EnsembleNativePlusOnnx)
             {
-                _manager.SelectEngineMode(CasinoEngineMode.CasinoOnnxModel, selectedModel, out string status);
+                _manager.SelectEngineMode(_manager.Settings.EngineMode, selectedModel, out string status);
                 LogManager.Log(LogManager.LogLevel.Info, $"[Cassino] {status}", true, 3000);
             }
             else
@@ -583,8 +1114,8 @@ namespace Korvus.Controls
         private void ClearHistoryButton_Click(object sender, RoutedEventArgs e)
         {
             var confirm = MessageBox.Show(
-                "Limpar todo o histórico de giros do Cassino e resetar a banca simulada?",
-                "KORVUS Cassino",
+                "Limpar todo o histórico de giros do Cassino e resetar a banca simulada?\n(Um backup automático .bak será salvo antes da limpeza.)",
+                "ZYREX • KORVUS Cassino",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question);
             if (confirm == MessageBoxResult.Yes)
@@ -595,36 +1126,65 @@ namespace Korvus.Controls
         {
             if (_suppressUiEvents || _manager == null) return;
 
+            UpdateAutoBetSliderLabelsFromSliders();
+            if (sender is Slider)
+            {
+                // Debounce rapid slider drags to avoid excessive JSON saves and CSV replays.
+                _sliderDebounceTimer.Stop();
+                _sliderDebounceTimer.Start();
+            }
+            else
+            {
+                _sliderDebounceTimer.Stop();
+                CommitAutoBetSettings();
+            }
+        }
+
+        private void AutoBetStopKeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressUiEvents || _manager == null) return;
+            string key = (AutoBetStopKeyComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "F8";
+            _manager.UpdateSettings(s => s.AutoBetStopKey = key);
+            _mainWindow?.UpdateCasinoAutoBetStopKey(key);
+            LogManager.Log(LogManager.LogLevel.Info, $"[Cassino] Tecla para desativar Auto-Aposta definida para {key}.", true, 2500);
+        }
+
+        private void CommitAutoBetSettings()
+        {
+            if (_manager == null) return;
+
             double delay = AutoDelaySlider.Value;
             int interval = (int)Math.Round(AutoIntervalSlider.Value);
             int clicks = (int)Math.Round(AutoClicksSlider.Value);
+            int maxChips = (int)Math.Round(AutoMaxChipsSlider.Value);
             int maxBets = (int)Math.Round(AutoMaxSlider.Value);
             int stopWin = (int)Math.Round(StopWinSlider.Value);
             int stopLoss = (int)Math.Round(StopLossSlider.Value);
             int maxLosses = (int)Math.Round(MaxLossesSlider.Value);
             bool useParoli = ParoliProgressionCheckBox.IsChecked == true;
             bool reqFg = RequireForegroundCheckBox.IsChecked == true;
-            bool pauseMove = PauseOnMouseMoveCheckBox.IsChecked == true;
+            string stopKey = (AutoBetStopKeyComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _manager.Settings.AutoBetStopKey;
 
             _manager.UpdateSettings(s =>
             {
                 s.AutoBetDelaySeconds = delay;
                 s.AutoBetClickIntervalMs = interval;
                 s.AutoBetClicksPerTarget = clicks;
+                s.AutoBetMaxChipsPerSpin = maxChips;
                 s.AutoBetMaxBetsPerSession = maxBets;
                 s.AutoBetStopWinUnits = stopWin;
                 s.AutoBetStopLossUnits = stopLoss;
                 s.AutoBetMaxConsecutiveLosses = maxLosses;
                 s.AutoBetUseParoliProgression = useParoli;
                 s.AutoBetRequireForeground = reqFg;
-                s.AutoBetPauseOnMouseMove = pauseMove;
+                s.AutoBetPauseOnMouseMove = false;
+                s.AutoBetStopKey = stopKey;
             });
-
-            UpdateAutoBetSliderLabels(_manager.Settings);
         }
 
         public void Dispose()
         {
+            _sliderDebounceTimer.Stop();
             if (_manager != null)
             {
                 _manager.StateUpdated -= OnCasinoStateUpdated;

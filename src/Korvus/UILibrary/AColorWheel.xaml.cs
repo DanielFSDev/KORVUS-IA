@@ -54,7 +54,7 @@ namespace Korvus.UILibrary
         private bool _isUpdatingMediaFromCode = false;
 
         private bool _isMouseDown = false;
-        private WriteableBitmap _colorWheelBitmap;
+        private WriteableBitmap? _colorWheelBitmap;
         private Color _selectedColor = Color.FromRgb(0, 0, 0);
         private Color _previewColor = Color.FromRgb(0, 0, 0);
         private double _brightness = 1.0;
@@ -453,7 +453,7 @@ namespace Korvus.UILibrary
                 if (files?.Length > 0)
                 {
                     string filePath = files[0];
-                    string extension = System.IO.Path.GetExtension(filePath)?.ToLowerInvariant();
+                    string extension = System.IO.Path.GetExtension(filePath)?.ToLowerInvariant() ?? string.Empty;
 
                     if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
                     {

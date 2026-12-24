@@ -164,7 +164,8 @@ namespace Korvus.Controls
                             else
                             {
                                 Dictionary.toggleState["Aim Assist"] = true;
-                                _mainWindow.UpdateToggleUI(uiManager.T_AimAligner, true);
+                                if (uiManager.T_AimAligner != null)
+                                    _mainWindow.UpdateToggleUI(uiManager.T_AimAligner, true);
                             }
                         }
                     };
@@ -191,6 +192,10 @@ namespace Korvus.Controls
                     s.SetValueFormatter(v => $"{v:F2}s");
                     s.Visibility = Dictionary.toggleState["Auto Trigger"] ? Visibility.Visible : Visibility.Collapsed;
                 }, tooltip: "Wait time before firing after detecting a target. Helps avoid accidental shots.")
+                .AddToggle("Auto Quick-Scope (ADS)", t =>
+                {
+                    uiManager.T_AutoQuickScope = t;
+                }, tooltip: "Briefly holds right mouse button (ADS) before firing single shots in TriggerBOT when you are not already aiming down sights.")
                 .AddToggle("Cursor Check", t =>
                 {
                     uiManager.T_CursorCheck = t;
@@ -207,16 +212,93 @@ namespace Korvus.Controls
                 {
                     uiManager.T_RedReticleOnlyAim = t;
                 }, tooltip: "Ultra-safe mode: only moves the crosshair when the red enemy reticle dot is active (with 180ms grace), preventing any pull toward civilians or props.")
+                .AddToggle("Strong Enemy Lock", t =>
+                {
+                    uiManager.T_StrongEnemyLock = t;
+                }, tooltip: "Keeps crosshair strongly locked onto a detected enemy even if you move your mouse manually (disables slowdown/damping/EMA lag on enemies; still respects green ally block).")
                 .AddToggle("Spray Mode", t =>
                 {
                     uiManager.T_SprayMode = t;
-                }, tooltip: "Holds down fire continuously while a target is acquired (automatically enables Auto Trigger). Good for automatic weapons.")
+                }, tooltip: "Holds down fire continuously while a target is acquired (works independently of Auto Trigger). Good for automatic weapons.")
                 .AddSlider("Spray Click Delay", "Delay", 0.005, 0.005, 0.005, 0.5, s =>
                 {
                     uiManager.S_SprayClickDelay = s;
                     s.SetValueFormatter(v => $"{v:F3}s");
                     s.Visibility = Dictionary.toggleState["Spray Mode"] ? Visibility.Visible : Visibility.Collapsed;
                 }, tooltip: "Minimum cooldown between spray bursts in Spray Mode.")
+                .AddSlider("Spray Hold Grace", "ms", 10, 10, 0, 250, s =>
+                {
+                    uiManager.S_SprayHoldGrace = s;
+                    s.SetValueFormatter(v => $"{v:F0}ms");
+                    s.Visibility = Dictionary.toggleState["Spray Mode"] ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "Keeps holding fire briefly if the target flickers for 1-2 frames during spray (muzzle flash/smoke).")
+                .AddToggle("Spray On-Target Gate", t =>
+                {
+                    uiManager.T_SprayOnTargetGate = t;
+                }, tooltip: "Only opens fire in Spray Mode when crosshair is close enough to the target box.")
+                .AddSlider("Spray Gate Tolerance", "Box", 0.05, 0.05, 0.25, 2.0, s =>
+                {
+                    uiManager.S_SprayGateTolerance = s;
+                    s.SetValueFormatter(v => $"{v:F2}x");
+                    bool show = Dictionary.toggleState["Spray Mode"] && AimSettings.SprayOnTargetGate;
+                    s.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "How close the crosshair must be to the target box before opening spray (0.5 = inside box, 0.75 = small margin).")
+                .AddToggle("Spray Head-to-Chest", t =>
+                {
+                    uiManager.T_SprayHeadToChest = t;
+                }, tooltip: "Starts aiming at the head and smoothly drops toward upper chest during sustained sprays.")
+                .AddToggle("Auto-Burst by Distance", t =>
+                {
+                    uiManager.T_AutoBurstByDistance = t;
+                }, tooltip: "Uses controlled bursts (190ms fire / 95ms pause) in Spray Mode when the enemy is far away, and full continuous spray at close/medium range.")
+                .AddToggle("Recoil Control (RCS)", t =>
+                {
+                    uiManager.T_RecoilControl = t;
+                }, tooltip: "Applies progressive vertical recoil pull while firing (auto-adapts to weapon from ROB RUN Player.log; works in manual spray too).")
+                .AddSlider("RCS Strength", "%", 5, 5, 0, 200, s =>
+                {
+                    uiManager.S_RecoilStrength = s;
+                    s.SetValueFormatter(v => $"{v:F0}%");
+                    s.Visibility = AimSettings.RecoilControl ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "Multiplier for recoil compensation strength (100% = preset default).")
+                .AddToggle("Auto Weapon Mode", t =>
+                {
+                    uiManager.T_AutoWeaponMode = t;
+                }, tooltip: "Automatically switches between Spray Mode (rifles/SMGs), TriggerBOT (pistols/snipers), and pauses auto-fire while holding armor/healing items (ROB RUN Player.log).")
+                .AddToggle("Per-Weapon Fine Overrides", t =>
+                {
+                    uiManager.T_PerWeaponOverrides = t;
+                }, tooltip: "Applies per-weapon fine multipliers (RCS, sensitivity, Y-offset) from bin/weapon_profiles.json without modifying Default.cfg.")
+                .AddButton("Edit Weapon Profiles", b =>
+                {
+                    uiManager.B_EditWeaponProfiles = b;
+                    b.Reader.Click += (_, _) =>
+                    {
+                        try
+                        {
+                            WeaponProfileManager.GetProfiles();
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                            {
+                                FileName = WeaponProfileManager.ProfilesFilePath,
+                                UseShellExecute = true
+                            });
+                            LogManager.Log(LogManager.LogLevel.Info, "Perfis por arma abertos (salve e clique novamente ou reinicie para recarregar).", true, 3500);
+                            WeaponProfileManager.ReloadProfiles();
+                        }
+                        catch (Exception ex)
+                        {
+                            LogManager.Log(LogManager.LogLevel.Warning, $"Não foi possível abrir weapon_profiles.json: {ex.Message}", true, 3500);
+                        }
+                    };
+                }, tooltip: "Opens bin/weapon_profiles.json so you can customize per-weapon multipliers (KL545, RC556, CB45, DP9, LBR44, etc.).")
+                .AddKeyChanger("Range Preset Keybind", k =>
+                {
+                    uiManager.C_RangePresetKeybind = k;
+                }, tooltip: "Cycles combat range preset in-game: Standard -> CQB (Close) -> Long Range.")
+                .AddToggle("Auto Pause Non-Combat", t =>
+                {
+                    uiManager.T_AutoPauseNonCombat = t;
+                }, tooltip: "Automatically pauses Aim Assist, Spray, Trigger, and RCS while driving/in vehicle, dead, knocked out, or interacting with base storage/containers (ROB RUN Player.log).")
                 .AddSeparator();
         }
 
@@ -312,14 +394,26 @@ namespace Korvus.Controls
                 {
                     uiManager.T_SmartTargetFilter = t;
                 }, tooltip: "Filters out false positives using shape/size checks and 2-frame confirmation.")
+                .AddToggle("Adaptive Combat Profile", t =>
+                {
+                    uiManager.T_AdaptiveCombatProfile = t;
+                }, tooltip: "Automatically adjusts aim height, deadzone, and sensitivity based on target distance (steadier at long range, snappier up close).")
                 .AddToggle("Threat-Based Target Priority", t =>
                 {
                     uiManager.T_ThreatTargetPriority = t;
                 }, tooltip: "Gives close-range enemies (larger boxes) priority over tiny distant enemies near the crosshair.")
+                .AddToggle("Velocity Adaptive Smoothing", t =>
+                {
+                    uiManager.T_VelocityAdaptiveSmoothing = t;
+                }, tooltip: "Uses steadier smoothing on stationary targets and snappier response on fast laterally running targets.")
                 .AddToggle("Close-Range Wide Crop", t =>
                 {
                     uiManager.T_CloseRangeWideCrop = t;
                 }, tooltip: "Automatically captures a wider 480x480 center region (downscaled to 320x320) when an enemy is too close to fit inside the normal 320x320 crop.")
+                .AddToggle("Proportion Stability Filter", t =>
+                {
+                    uiManager.T_ProportionStabilityFilter = t;
+                }, tooltip: "Rejects sudden 1-frame bounding-box aspect ratio or area spikes caused by muzzle flash or smoke.")
                 .AddToggle("Masking", t =>
                 {
                     uiManager.T_Masking = t;
@@ -341,7 +435,22 @@ namespace Korvus.Controls
                 .AddSlider("X Offset (Left/Right)", "Offset", 1, 1, -150, 150, s =>
                 {
                     uiManager.S_XOffset = s;
-                }, tooltip: "Move aim point left (negative) or right (positive) in pixels.");
+                }, tooltip: "Move aim point left (negative) or right (positive) in pixels.")
+                .AddSlider("Aim Deadzone", "px", 0.5, 0.5, 0, 15, s =>
+                {
+                    uiManager.S_AimDeadzone = s;
+                    s.SetValueFormatter(v => $"{v:F1}px");
+                }, tooltip: "Radius in pixels where crosshair stops micro-moving to prevent jitter.")
+                .AddSlider("Micro Slowdown Radius", "px", 2, 2, 0, 40, s =>
+                {
+                    uiManager.S_MicroSlowdownRadius = s;
+                    s.SetValueFormatter(v => $"{v:F0}px");
+                }, tooltip: "Smoothly slows aim speed within this pixel radius around the deadzone for steadier tracking.")
+                .AddSlider("Strafe Lead (ms)", "ms", 10, 10, 0, 200, s =>
+                {
+                    uiManager.S_StrafeLeadMs = s;
+                    s.SetValueFormatter(v => $"{v:F0}ms");
+                }, tooltip: "Horizontal lead time (ms) for laterally running/strafing targets. 60-110ms helps compensate ping.");
         }
 
         private void LoadVisualOverlay()
@@ -383,6 +492,10 @@ namespace Korvus.Controls
                 {
                     uiManager.T_ShowAIConfidence = t;
                 }, tooltip: "Displays the AI confidence percentage above each detected character box.")
+                .AddToggle("Dynamic Confidence Colors", t =>
+                {
+                    uiManager.T_DynamicConfidenceColors = t;
+                }, tooltip: "Colors detection boxes by confidence tier (Green >= 75%, Yellow 55-74%, Red < 55%).")
                 .AddToggle("Show Tracers", t =>
                 {
                     uiManager.T_ShowTracers = t;
@@ -452,9 +565,12 @@ namespace Korvus.Controls
 
         private void OnImageSizeChanged(int imageSize)
         {
-            Application.Current.Dispatcher.Invoke(() =>
-            {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is not { HasShutdownStarted: false, HasShutdownFinished: false })
+                return;
 
+            dispatcher.BeginInvoke(() =>
+            {
                 if (_mainWindow?.uiManager.S_FOVSize != null)
                     UpdateFovSizeSlider(_mainWindow.uiManager.S_FOVSize, imageSize);
                 if (_mainWindow?.uiManager.S_DynamicFOVSize != null)

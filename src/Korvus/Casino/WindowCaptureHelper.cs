@@ -124,7 +124,8 @@ namespace Korvus.Casino
             if (string.IsNullOrEmpty(titleNeedle))
                 return null;
 
-            (IntPtr Hwnd, int Left, int Top, int Width, int Height, string Title)? found = null;
+            (IntPtr Hwnd, int Left, int Top, int Width, int Height, string Title)? exactClassMatch = null;
+            (IntPtr Hwnd, int Left, int Top, int Width, int Height, string Title)? fallbackMatch = null;
             var titleBuf = new StringBuilder(256);
             var classBuf = new StringBuilder(256);
 
@@ -144,17 +145,17 @@ namespace Korvus.Casino
                 if (!exactTitle && !partialTitle)
                     return true;
 
-                if (!string.IsNullOrEmpty(classNeedle))
+                bool classMatches = string.IsNullOrEmpty(classNeedle);
+                if (!classMatches)
                 {
                     classBuf.Clear();
                     GetClassNameW(hwnd, classBuf, classBuf.Capacity);
                     string cls = classBuf.ToString().Trim();
-                    // If exact class matches, prefer immediately; if partial title without class match, skip
-                    if (!string.Equals(cls, classNeedle, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!exactTitle) return true;
-                    }
+                    classMatches = string.Equals(cls, classNeedle, StringComparison.OrdinalIgnoreCase);
                 }
+
+                if (!classMatches && !exactTitle)
+                    return true;
 
                 if (GetWindowRect(hwnd, out RECT rect))
                 {
@@ -162,8 +163,14 @@ namespace Korvus.Casino
                     int h = rect.Bottom - rect.Top;
                     if (w > 200 && h > 200)
                     {
-                        found = (hwnd, rect.Left, rect.Top, w, h, title);
-                        return false;
+                        var candidate = (hwnd, rect.Left, rect.Top, w, h, title);
+                        if (classMatches)
+                        {
+                            exactClassMatch = candidate;
+                            return false;
+                        }
+
+                        fallbackMatch ??= candidate;
                     }
                 }
 
@@ -187,10 +194,16 @@ namespace Korvus.Casino
                 EnumWindows(Callback, IntPtr.Zero);
             }
 
-            return found;
+            return exactClassMatch ?? fallbackMatch;
         }
 
         public static CapturedWindowFrame? CaptureWindow(string targetTitle, string? targetClass)
+        {
+            byte[]? ignored = null;
+            return CaptureWindow(targetTitle, targetClass, ref ignored);
+        }
+
+        public static CapturedWindowFrame? CaptureWindow(string targetTitle, string? targetClass, ref byte[]? reuseBuffer)
         {
             var match = FindTargetWindow(targetTitle, targetClass);
             if (match == null)
@@ -219,7 +232,11 @@ namespace Korvus.Casino
 
                 IntPtr hbmp = CreateDIBSection(hdcMem, ref bmi, DIB_RGB_COLORS, out IntPtr bits, IntPtr.Zero, 0);
                 if (hbmp == IntPtr.Zero || bits == IntPtr.Zero)
+                {
+                    if (hbmp != IntPtr.Zero)
+                        DeleteObject(hbmp);
                     return null;
+                }
 
                 IntPtr oldObj = SelectObject(hdcMem, hbmp);
                 try
@@ -231,9 +248,12 @@ namespace Korvus.Casino
                     }
 
                     int byteCount = w * h * 4;
-                    byte[] pixels = new byte[byteCount];
-                    Marshal.Copy(bits, pixels, 0, byteCount);
-                    return new CapturedWindowFrame(hwnd, left, top, w, h, pixels, title);
+                    if (reuseBuffer == null || reuseBuffer.Length != byteCount)
+                    {
+                        reuseBuffer = new byte[byteCount];
+                    }
+                    Marshal.Copy(bits, reuseBuffer, 0, byteCount);
+                    return new CapturedWindowFrame(hwnd, left, top, w, h, reuseBuffer, title);
                 }
                 finally
                 {

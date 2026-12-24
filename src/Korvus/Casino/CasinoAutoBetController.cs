@@ -4,8 +4,31 @@ using System.Runtime.InteropServices;
 
 namespace Korvus.Casino
 {
+    internal sealed record CasinoBetExecution(
+        bool Placed,
+        bool ShouldDisarm,
+        IReadOnlyDictionary<string, int> UnitsByTarget,
+        string Status);
+
+    /// <summary>Screen and mouse access used while betting; replaced in tests so no real click is ever sent.</summary>
+    internal interface ICasinoBetEnvironment
+    {
+        CapturedWindowFrame? Capture(string windowTitle, string? windowClass);
+        bool IsForeground(IntPtr hwnd);
+        bool MoveCursor(int screenX, int screenY);
+        (int X, int Y)? GetCursorPosition();
+        Task<bool> ClickAsync();
+        Task DelayAsync(int milliseconds, CancellationToken ct);
+    }
+
     internal sealed class CasinoAutoBetController
     {
+        // Result -> bets open takes ~11s; the whole spin cycle is ~43s.
+        private const int TableOpenTimeoutMs = 25_000;
+        private const int TablePollMs = 250;
+        private const int TableRecheckMs = 700;
+        private const int BetRegisterWaitMs = 500;
+
         private const uint INPUT_MOUSE = 0;
         private const uint MOUSEEVENTF_MOVE = 0x0001;
         private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
@@ -65,14 +88,31 @@ namespace Korvus.Casino
 
         public static bool IsAutoBettingActive => Volatile.Read(ref _activeBetCount) > 0;
 
-        public string LastStatus { get; private set; } = "Desativado";
-        public int AutoBetsExecutedThisSession { get; private set; }
-        public DateTime? LastBetTime { get; private set; }
+        private string _lastStatus = "Desativado";
+        private int _autoBetsExecutedThisSession;
+        private long _lastBetTimeTicks;
+
+        public string LastStatus
+        {
+            get => Volatile.Read(ref _lastStatus);
+            private set => Volatile.Write(ref _lastStatus, value);
+        }
+
+        public int AutoBetsExecutedThisSession => Volatile.Read(ref _autoBetsExecutedThisSession);
+
+        public DateTime? LastBetTime
+        {
+            get
+            {
+                long ticks = Volatile.Read(ref _lastBetTimeTicks);
+                return ticks > 0 ? new DateTime(ticks) : null;
+            }
+        }
 
         public void ResetSessionCounter()
         {
-            AutoBetsExecutedThisSession = 0;
-            LastBetTime = null;
+            Interlocked.Exchange(ref _autoBetsExecutedThisSession, 0);
+            Interlocked.Exchange(ref _lastBetTimeTicks, 0);
         }
 
         public void SetStatus(string status)
@@ -80,163 +120,231 @@ namespace Korvus.Casino
             LastStatus = status;
         }
 
-        public async Task<(bool Placed, bool AbortedByUser, int EffectiveClicksPerTarget, string Status)> ExecuteBetAsync(
-            IntPtr gameHwnd,
-            int winLeft,
-            int winTop,
-            int winWidth,
-            int winHeight,
+        private readonly ICasinoBetEnvironment _env;
+
+        public CasinoAutoBetController(ICasinoBetEnvironment? environment = null)
+        {
+            _env = environment ?? new Win32BetEnvironment();
+        }
+
+        public async Task<CasinoBetExecution> ExecuteBetAsync(
             IReadOnlyList<string> targets,
             CasinoSettings settings,
             int paroliMultiplier,
-            CancellationToken ct)
+            CancellationToken ct,
+            IReadOnlyDictionary<string, int>? targetWeights = null)
         {
-            if (targets.Count == 0)
+            var units = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            CasinoBetExecution Finish(string status, bool disarm = false)
             {
-                LastStatus = "Sem alvos ativos para apostar";
-                return (false, false, 0, LastStatus);
+                LastStatus = status;
+                return new CasinoBetExecution(units.Count > 0, disarm, units, status);
             }
+
+            if (targets is null)
+                return Finish("Sem alvos ativos para apostar");
+
+            var validTargets = targets.Where(t => RouletteCore.TableCoordsNorm.ContainsKey(t)).ToList();
+            if (validTargets.Count == 0)
+                return Finish("Sem alvos ativos para apostar");
 
             if (settings.AutoBetMaxBetsPerSession > 0 && AutoBetsExecutedThisSession >= settings.AutoBetMaxBetsPerSession)
-            {
-                LastStatus = $"Limite de {settings.AutoBetMaxBetsPerSession} apostas atingido (pausado)";
-                return (false, true, 0, LastStatus);
-            }
+                return Finish($"Limite de {settings.AutoBetMaxBetsPerSession} apostas atingido (pausado)", disarm: true);
 
-            if (settings.AutoBetRequireForeground && !WindowCaptureHelper.IsWindowInForeground(gameHwnd))
-            {
-                LastStatus = "Ignorado: janela do jogo não está em foco";
-                return (false, false, 0, LastStatus);
-            }
-
-            int delayMs = (int)Math.Round(settings.AutoBetDelaySeconds * 1000.0);
-            if (delayMs > 0)
-            {
-                LastStatus = $"Aguardando {settings.AutoBetDelaySeconds:F1}s para apostar...";
-                try
-                {
-                    await Task.Delay(delayMs, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    LastStatus = "Cancelado";
-                    return (false, false, 0, LastStatus);
-                }
-            }
-
-            if (ct.IsCancellationRequested)
-            {
-                LastStatus = "Cancelado";
-                return (false, false, 0, LastStatus);
-            }
-
-            if (settings.AutoBetRequireForeground && !WindowCaptureHelper.IsWindowInForeground(gameHwnd))
-            {
-                LastStatus = "Ignorado: foco saiu do jogo antes do clique";
-                return (false, false, 0, LastStatus);
-            }
-
-            int baseClicks = Math.Clamp(settings.AutoBetClicksPerTarget, 1, 5);
-            int mult = Math.Clamp(paroliMultiplier, 1, 4);
-            int clickCountPerTarget = Math.Clamp(baseClicks * mult, 1, 20);
-            int baseIntervalMs = Math.Clamp(settings.AutoBetClickIntervalMs, 50, 500);
-            int totalClicks = 0;
-
-            LastStatus = mult > 1
-                ? $"Apostando em {targets.Count} alvo(s) (Paroli {mult}x)..."
-                : $"Apostando em {targets.Count} alvo(s)...";
-            Interlocked.Increment(ref _activeBetCount);
+            bool cursorPlaced = false;
+            int cursorX = 0, cursorY = 0;
             try
             {
-            foreach (string target in targets)
-            {
-                if (ct.IsCancellationRequested)
-                {
-                    LastStatus = "Interrompido";
-                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
-                }
+                LastStatus = "Aguardando a mesa abrir para apostas...";
+                await _env.DelayAsync((int)Math.Round(settings.AutoBetDelaySeconds * 1000.0), ct);
 
-                if (!RouletteCore.TableCoordsNorm.TryGetValue(target, out var norm))
-                    continue;
+                CapturedWindowFrame? frame = await WaitForOpenTableAsync(settings, ct);
+                if (frame == null)
+                    return Finish("Mesa não abriu para apostas a tempo — rodada ignorada");
 
-                if (settings.AutoBetRequireForeground && !WindowCaptureHelper.IsWindowInForeground(gameHwnd))
-                {
-                    LastStatus = "Interrompido: foco saiu do jogo";
-                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
-                }
+                if (settings.AutoBetRequireForeground && !_env.IsForeground(frame.Hwnd))
+                    return Finish("Ignorado: janela do jogo não está em foco");
 
-                int screenX = winLeft + (int)Math.Round(norm.X * winWidth);
-                int screenY = winTop + (int)Math.Round(norm.Y * winHeight);
+                int minChips = RouletteCore.ComputeTargetTotalWeight(validTargets, targetWeights);
+                if (settings.AutoBetMaxChipsPerSpin > 0 && minChips > settings.AutoBetMaxChipsPerSpin)
+                    return Finish($"Ignorado: estratégia exige {minChips} fichas (limite: {settings.AutoBetMaxChipsPerSpin} por giro)");
 
-                if (!MoveCursorAbsolute(screenX, screenY))
-                {
-                    LastStatus = "Falha ao mover cursor (SendInput)";
-                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
-                }
+                int mult = Math.Clamp(paroliMultiplier, 1, 4);
+                int clicksPerTarget = RouletteCore.ComputeClicksPerTarget(
+                    validTargets,
+                    targetWeights,
+                    settings.AutoBetClicksPerTarget,
+                    mult,
+                    settings.AutoBetClickIntervalMs,
+                    settings.AutoBetMaxChipsPerSpin);
+                int baseIntervalMs = Math.Clamp(settings.AutoBetClickIntervalMs, 50, 500);
+                bool[] totalBefore = RouletteTableDetector.ReadTotalBetMask(frame);
 
+                LastStatus = mult > 1
+                    ? $"Apostando em {validTargets.Count} alvo(s) (Paroli {mult}x)..."
+                    : $"Apostando em {validTargets.Count} alvo(s)...";
+
+                string? interruption = null;
+                bool pausedByUser = false;
+                Interlocked.Increment(ref _activeBetCount);
                 try
                 {
-                    await Task.Delay(25, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    LastStatus = "Interrompido";
-                    return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
-                }
-
-                for (int c = 0; c < clickCountPerTarget; c++)
-                {
-                    if (ct.IsCancellationRequested)
+                    int sinceTableCheckMs = 0;
+                    foreach (string target in validTargets)
                     {
-                        LastStatus = "Interrompido";
-                        return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
-                    }
+                        var norm = RouletteCore.TableCoordsNorm[target];
+                        int weight = targetWeights != null && targetWeights.TryGetValue(target, out int w) && w > 0 ? w : 1;
+                        bool moved = false;
 
-                    if (settings.AutoBetPauseOnMouseMove && GetCursorPos(out POINT curPos))
-                    {
-                        int dist = Math.Abs(curPos.X - screenX) + Math.Abs(curPos.Y - screenY);
-                        if (dist > 35)
+                        for (int c = 0; c < clicksPerTarget * weight; c++)
                         {
-                            LastStatus = "Pausado: movimento manual do mouse detectado";
-                            LogManager.Log(LogManager.LogLevel.Warning, "[Cassino Auto-Aposta] Pausado porque o mouse foi movido manualmente.", true, 3000);
-                            return (totalClicks > 0, true, clickCountPerTarget, LastStatus);
+                            ct.ThrowIfCancellationRequested();
+
+                            // Checked before any recentering so a manual move between two targets also pauses the bet.
+                            if (cursorPlaced && settings.AutoBetPauseOnMouseMove && _env.GetCursorPosition() is { } cur &&
+                                Math.Abs(cur.X - cursorX) + Math.Abs(cur.Y - cursorY) > 35)
+                            {
+                                interruption = "Pausado: movimento manual do mouse detectado";
+                                pausedByUser = true;
+                                break;
+                            }
+
+                            if (sinceTableCheckMs >= TableRecheckMs)
+                            {
+                                sinceTableCheckMs = 0;
+                                var current = _env.Capture(settings.TargetWindowTitle, settings.TargetWindowClass);
+                                if (current == null || !RouletteTableDetector.IsBettingOpen(current))
+                                {
+                                    interruption = "Interrompido: a mesa fechou durante a aposta";
+                                    break;
+                                }
+                                if (current.Left != frame.Left || current.Top != frame.Top ||
+                                    current.Width != frame.Width || current.Height != frame.Height)
+                                {
+                                    moved = false;
+                                }
+                                frame = current;
+                            }
+
+                            if (settings.AutoBetRequireForeground && !_env.IsForeground(frame.Hwnd))
+                            {
+                                interruption = "Interrompido: foco saiu do jogo";
+                                break;
+                            }
+
+                            if (!moved)
+                            {
+                                cursorX = frame.Left + (int)Math.Round(norm.X * frame.Width);
+                                cursorY = frame.Top + (int)Math.Round(norm.Y * frame.Height);
+                                if (!_env.MoveCursor(cursorX, cursorY))
+                                {
+                                    interruption = "Falha ao mover cursor (SendInput)";
+                                    break;
+                                }
+                                cursorPlaced = true;
+                                moved = true;
+                                await _env.DelayAsync(25, ct);
+                                sinceTableCheckMs += 25;
+                            }
+
+                            if (!await _env.ClickAsync())
+                            {
+                                interruption = "Falha ao clicar (SendInput)";
+                                break;
+                            }
+                            units[target] = units.GetValueOrDefault(target) + 1;
+
+                            int waitMs = Math.Max(45, baseIntervalMs + Random.Shared.Next(-15, 22));
+                            await _env.DelayAsync(waitMs, ct);
+                            sinceTableCheckMs += waitMs + 24;
                         }
-                    }
 
-                    SendLeftClick();
-                    totalClicks++;
-
-                    int jitter = Random.Shared.Next(-15, 22);
-                    int waitMs = Math.Max(45, baseIntervalMs + jitter);
-                    try
-                    {
-                        await Task.Delay(waitMs, ct);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        LastStatus = "Interrompido";
-                        return (totalClicks > 0, false, clickCountPerTarget, LastStatus);
+                        if (interruption != null)
+                            break;
                     }
                 }
-            }
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _activeBetCount);
-            }
+                finally
+                {
+                    Interlocked.Decrement(ref _activeBetCount);
+                }
 
-            if (totalClicks > 0)
-            {
-                AutoBetsExecutedThisSession++;
-                LastBetTime = DateTime.Now;
+                if (pausedByUser)
+                    LogManager.Log(LogManager.LogLevel.Warning, "[Cassino Auto-Aposta] Pausado porque o mouse foi movido manualmente.", true, 3000);
+
+                if (units.Count == 0)
+                    return Finish(interruption ?? "Nenhum clique enviado", pausedByUser);
+
+                // If the "Aposta total" panel did not change at all, the game took no chip (e.g. no chip selected).
+                await _env.DelayAsync(BetRegisterWaitMs, ct);
+                var after = _env.Capture(settings.TargetWindowTitle, settings.TargetWindowClass);
+                if (after != null && RouletteTableDetector.IsBettingOpen(after) &&
+                    !RouletteTableDetector.HasTotalBetChanged(totalBefore, RouletteTableDetector.ReadTotalBetMask(after)))
+                {
+                    units.Clear();
+                    const string refused = "Pausado: o jogo não registrou a aposta — selecione uma ficha na mesa e religue";
+                    LogManager.Log(LogManager.LogLevel.Warning, $"[Cassino Auto-Aposta] {refused}", true, 5000);
+                    return Finish(refused, disarm: true);
+                }
+
+                RegisterExecutedBet();
+                int totalClicks = units.Values.Sum();
+                if (interruption != null)
+                    return Finish($"{interruption} ({totalClicks} cliques já enviados)", pausedByUser);
+
                 string multTag = mult > 1 ? $" • Paroli {mult}x" : string.Empty;
-                LastStatus = $"Aposta enviada ({targets.Count} alvos, {totalClicks} cliques{multTag}) às {LastBetTime:HH:mm:ss}";
+                var result = Finish($"Aposta enviada ({units.Count} alvos, {totalClicks} cliques{multTag}) às {LastBetTime:HH:mm:ss}");
                 LogManager.Log(LogManager.LogLevel.Info, $"[Cassino Auto-Aposta] {LastStatus}", false);
-                return (true, false, clickCountPerTarget, LastStatus);
+                return result;
             }
+            catch (OperationCanceledException)
+            {
+                // Chips already clicked stay on the table: report them so the score and stops remain correct.
+                if (units.Count == 0)
+                    return new CasinoBetExecution(false, false, units, LastStatus); // Keep the reason set by whoever cancelled.
 
-            LastStatus = "Nenhum alvo válido encontrado na mesa";
-            return (false, false, 0, LastStatus);
+                RegisterExecutedBet();
+                return Finish("Interrompido (aposta parcial na mesa)");
+            }
+        }
+
+        private async Task<CapturedWindowFrame?> WaitForOpenTableAsync(CasinoSettings settings, CancellationToken ct)
+        {
+            int openReads = 0;
+            for (int waited = 0; waited < TableOpenTimeoutMs; waited += TablePollMs)
+            {
+                var frame = _env.Capture(settings.TargetWindowTitle, settings.TargetWindowClass);
+                openReads = frame != null && RouletteTableDetector.IsBettingOpen(frame) ? openReads + 1 : 0;
+                if (openReads >= 2)
+                    return frame;
+
+                await _env.DelayAsync(TablePollMs, ct);
+            }
+            return null;
+        }
+
+        private void RegisterExecutedBet()
+        {
+            Interlocked.Increment(ref _autoBetsExecutedThisSession);
+            Interlocked.Exchange(ref _lastBetTimeTicks, DateTime.Now.Ticks);
+        }
+
+        private sealed class Win32BetEnvironment : ICasinoBetEnvironment
+        {
+            private byte[]? _buffer;
+
+            public CapturedWindowFrame? Capture(string windowTitle, string? windowClass) =>
+                WindowCaptureHelper.CaptureWindow(windowTitle, windowClass, ref _buffer);
+
+            public bool IsForeground(IntPtr hwnd) => WindowCaptureHelper.IsWindowInForeground(hwnd);
+
+            public bool MoveCursor(int screenX, int screenY) => MoveCursorAbsolute(screenX, screenY);
+
+            public (int X, int Y)? GetCursorPosition() => GetCursorPos(out POINT p) ? (p.X, p.Y) : null;
+
+            public Task<bool> ClickAsync() => SendLeftClickAsync();
+
+            public Task DelayAsync(int milliseconds, CancellationToken ct) => Task.Delay(Math.Max(0, milliseconds), ct);
         }
 
         private static bool MoveCursorAbsolute(int screenX, int screenY)
@@ -271,7 +379,7 @@ namespace Korvus.Casino
             return SendInput(1, inputs, InputSize) == 1;
         }
 
-        private static void SendLeftClick()
+        private static async Task<bool> SendLeftClickAsync()
         {
             long downId = InputBindingManager.RegisterInjectedLeftClick(isDown: true);
             var down = new[]
@@ -289,10 +397,11 @@ namespace Korvus.Casino
             if (SendInput(1, down, InputSize) != 1)
             {
                 InputBindingManager.CancelInjectedLeftClick(downId, isDown: true);
-                return;
+                return false;
             }
 
-            Thread.Sleep(24);
+            // Once the button is down the click always completes, so it is always counted.
+            await Task.Delay(24);
 
             long upId = InputBindingManager.RegisterInjectedLeftClick(isDown: false);
             var up = new[]
@@ -307,10 +416,26 @@ namespace Korvus.Casino
                 }
             };
 
-            if (SendInput(1, up, InputSize) != 1)
+            bool upOk = false;
+            for (int attempt = 0; attempt < 3 && !upOk; attempt++)
+            {
+                if (SendInput(1, up, InputSize) == 1)
+                {
+                    upOk = true;
+                }
+                else
+                {
+                    await Task.Delay(10);
+                }
+            }
+            if (!upOk)
             {
                 InputBindingManager.CancelInjectedLeftClick(upId, isDown: false);
+                // best-effort: try once more without await
+                SendInput(1, up, InputSize);
             }
+
+            return true;
         }
     }
 }

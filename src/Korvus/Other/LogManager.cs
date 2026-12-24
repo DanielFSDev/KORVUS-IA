@@ -15,24 +15,43 @@ namespace Other
             Error
         }
 
+        private static readonly object FileLock = new();
+
         public static void Log(LogLevel lvl, string message, bool notifyUser = false, int waitingTime = 4000)
         {
             if (notifyUser)
             {
-                Application.Current.Dispatcher.Invoke(() =>
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is { HasShutdownStarted: false, HasShutdownFinished: false })
                 {
-                    new NoticeBar(message, waitingTime).Show();
-                });
+                    dispatcher.BeginInvoke(() =>
+                    {
+                        if (!dispatcher.HasShutdownStarted)
+                        {
+                            new NoticeBar(message, waitingTime).Show();
+                        }
+                    });
+                }
             }
 #if DEBUG
             Debug.WriteLine(message);
 #endif
-            if (Dictionary.toggleState["Debug Mode"])
+            if (Dictionary.toggleState.TryGetValue("Debug Mode", out var debugMode) && debugMode == true)
             {
-                string logFilepath = "debug.txt";
-                using StreamWriter w = new(logFilepath, true);
                 string lvlPrefix = lvl.ToString().ToUpperInvariant();
-                w.WriteLine($"[{DateTime.Now}] [{lvlPrefix}]: {message}");
+                string line = $"[{DateTime.Now}] [{lvlPrefix}]: {message}{Environment.NewLine}";
+                try
+                {
+                    lock (FileLock)
+                    {
+                        File.AppendAllText("debug.txt", line);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Uma falha ao registrar não pode derrubar quem chamou.
+                    Debug.WriteLine($"debug.txt: {ex.Message}");
+                }
             }
         }
     }

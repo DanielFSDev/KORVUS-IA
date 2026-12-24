@@ -3,44 +3,96 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-             mc:Ignorable="d">
+             mc:Ignorable="d"
+             FontFamily="{StaticResource Atkinson Hyperlegible}"
+             UseLayoutRounding="True">
     <UserControl.Resources>
-        <Style x:Key="CasinoCard" TargetType="Border">
-            <Setter Property="Background" Value="#15FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#2EFFFFFF"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="12"/>
-            <Setter Property="Margin" Value="0,0,0,10"/>
+        <!-- Superfícies -->
+        <SolidColorBrush x:Key="SurfaceCard" Color="#FF101219"/>
+        <SolidColorBrush x:Key="SurfaceRaised" Color="#FF191C26"/>
+        <SolidColorBrush x:Key="SurfaceHover" Color="#FF222633"/>
+        <SolidColorBrush x:Key="SurfaceWell" Color="#FF0A0B10"/>
+        <SolidColorBrush x:Key="Hairline" Color="#FF1F2330"/>
+        <SolidColorBrush x:Key="ControlEdge" Color="#FF2B3040"/>
+
+        <!-- Texto -->
+        <SolidColorBrush x:Key="TextStrong" Color="#FFF4F5F8"/>
+        <SolidColorBrush x:Key="TextSoft" Color="#FFA6ACBD"/>
+        <SolidColorBrush x:Key="TextFaint" Color="#FF7F879B"/>
+
+        <!-- Destaques: carmim = ação, menta = onde apostar, âmbar = dinheiro real em jogo -->
+        <SolidColorBrush x:Key="Crimson" Color="#FFEC2667"/>
+        <SolidColorBrush x:Key="CrimsonHover" Color="#FFF5437D"/>
+        <SolidColorBrush x:Key="Mint" Color="#FF2EE6B6"/>
+        <SolidColorBrush x:Key="Amber" Color="#FFF5A524"/>
+
+        <Style x:Key="FocusRing">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Rectangle Margin="-2" RadiusX="11" RadiusY="11" Stroke="#CCFFFFFF" StrokeThickness="1.5"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
-        <Style x:Key="CasinoActionBtn" TargetType="Button">
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="#24FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#3DFFFFFF"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="FontFamily" Value="{StaticResource Atkinson Hyperlegible}"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="12,6"/>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource SurfaceCard}"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="16,14"/>
+        </Style>
+
+        <Style x:Key="CardTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="Body" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextSoft}"/>
+            <Setter Property="FontSize" Value="11"/>
+        </Style>
+
+        <Style x:Key="Metric" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+            <Setter Property="FontSize" Value="20"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Margin" Value="0,2,0,1"/>
+        </Style>
+
+        <Style x:Key="SliderValue" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+        </Style>
+
+        <!-- Abas -->
+        <Style x:Key="TabButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource TextSoft}"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="GroupName" Value="CasinoTabs"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd"
-                                CornerRadius="6"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="9" Padding="12,0" Height="30" Background="Transparent">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.88"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
                             </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.45"/>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FF262B3A"/>
+                                <Setter Property="Foreground" Value="White"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -48,602 +100,909 @@
             </Setter>
         </Style>
 
-        <Style x:Key="CasinoCombo" TargetType="ComboBox" BasedOn="{StaticResource KorvusComboBox}">
-            <Setter Property="Foreground" Value="#F2FFFFFF"/>
-            <Setter Property="FontFamily" Value="{StaticResource Atkinson Hyperlegible}"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Height" Value="30"/>
+        <!-- Botão principal. Tag "on" = leitor ligado (vira ação de desligar) -->
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="10" Padding="16,0" Background="{StaticResource Crimson}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="on">
+                                <Setter TargetName="Bd" Property="Background" Value="#FF262B3A"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource CrimsonHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
-        <Style x:Key="CasinoCheckBox" TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#EEFFFFFF"/>
-            <Setter Property="FontFamily" Value="{StaticResource Atkinson Hyperlegible}"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Style x:Key="QuietButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+            <Setter Property="Background" Value="{StaticResource SurfaceRaised}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="14,0"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="9" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.8"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Modo liga/desliga controlado pelo gerenciador: Tag "on"/"off", BorderBrush = cor de ligado -->
+        <Style x:Key="ModeTile" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource SurfaceCard}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Mint}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="14" Padding="14,10" Background="{TemplateBinding Background}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <Border x:Name="Track" Grid.Column="1" Width="38" Height="22" CornerRadius="11"
+                                        Background="#FF2B3040" VerticalAlignment="Center">
+                                    <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="#FFC9CEDB"
+                                             HorizontalAlignment="Left" Margin="3,0,0,0">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform/>
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceRaised}"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="on">
+                                <Setter TargetName="Track" Property="Background"
+                                        Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                <Setter TargetName="Thumb" Property="Fill" Value="#FF0B0D12"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Thumb"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                             To="16" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Thumb"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                             To="0" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Linha de ajuste inteira clicável com interruptor à direita -->
+        <Style x:Key="SwitchRow" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border x:Name="CheckBoxBorder"
-                                    Width="16"
-                                    Height="16"
-                                    CornerRadius="4"
-                                    Background="#22FFFFFF"
-                                    BorderBrush="#55FFFFFF"
-                                    BorderThickness="1"
-                                    Margin="0,0,6,0"
-                                    VerticalAlignment="Center">
-                                <Path x:Name="CheckMark"
-                                      Data="M 3 8 L 6.5 11.5 L 13 4.5"
-                                      Stroke="White"
-                                      StrokeThickness="2"
-                                      StrokeStartLineCap="Round"
-                                      StrokeEndLineCap="Round"
-                                      Visibility="Collapsed"/>
+                        <Grid Background="Transparent" MinHeight="40">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter VerticalAlignment="Center" Margin="0,0,14,0"/>
+                            <Border x:Name="Track" Grid.Column="1" Width="38" Height="22" CornerRadius="11"
+                                    Background="#FF2B3040" VerticalAlignment="Center">
+                                <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="#FFC9CEDB"
+                                         HorizontalAlignment="Left" Margin="3,0,0,0">
+                                    <Ellipse.RenderTransform>
+                                        <TranslateTransform/>
+                                    </Ellipse.RenderTransform>
+                                </Ellipse>
                             </Border>
-                            <ContentPresenter VerticalAlignment="Center"/>
-                        </StackPanel>
+                        </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="CheckBoxBorder" Property="Background" Value="{StaticResource AccentBrush}"/>
-                                <Setter TargetName="CheckBoxBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
-                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="CheckBoxBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="Background" Value="#FF3A4055"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{StaticResource Crimson}"/>
+                                <Setter TargetName="Thumb" Property="Fill" Value="White"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Thumb"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                             To="16" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Thumb"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                             To="0" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Linha do ranking -->
+        <Style x:Key="RankRow" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="9" Padding="10,0" Height="34" Background="{TemplateBinding Background}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceRaised}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Partes internas: estilo explícito para não herdar tamanho/alinhamento dos temas globais -->
+        <Style x:Key="BareRepeat" TargetType="RepeatButton">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent">
+                            <Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="{TemplateBinding Background}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="RoundThumb" TargetType="Thumb">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Ellipse Width="14" Height="14" Fill="White"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PickerToggle" TargetType="ToggleButton">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="ClickMode" Value="Press"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" CornerRadius="9" Background="{StaticResource SurfaceRaised}">
+                            <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0"
+                                  Data="M 0 0 L 4 4 L 8 0" Stroke="{StaticResource TextSoft}" StrokeThickness="1.5"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Slider fino carmim -->
+        <Style x:Key="ThinSlider" TargetType="Slider">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="IsSnapToTickEnabled" Value="True"/>
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Background="Transparent">
+                            <Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="#FF2B3040"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource BareRepeat}" Background="{StaticResource Crimson}"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource BareRepeat}" Background="Transparent"/>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource RoundThumb}"/>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Lista suspensa -->
+        <Style x:Key="Picker" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+            <Setter Property="FontFamily" Value="{StaticResource Atkinson Hyperlegible}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="MaxDropDownHeight" Value="260"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="Toggle" Style="{StaticResource PickerToggle}"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            <ContentPresenter Margin="12,0,28,0" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                            <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True"
+                                   Focusable="False" PopupAnimation="Fade">
+                                <Border MinWidth="{Binding ActualWidth, ElementName=Toggle}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        Margin="0,4,0,0" Padding="3" CornerRadius="11"
+                                        Background="#FF191C26" BorderBrush="{StaticResource ControlEdge}" BorderThickness="1">
+                                    <ScrollViewer>
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer x:Name="CasinoMenu"
-                  VerticalScrollBarVisibility="Auto"
-                  PanningMode="VerticalOnly">
-        <StackPanel Margin="14,8,14,14">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
 
-            <!-- CARD 1: CONTROLES PRINCIPAIS & STATUS -->
-            <Border Style="{StaticResource CasinoCard}">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
+        <!-- ===== Barra fixa: abas, estado do leitor e botão principal ===== -->
+        <Grid Margin="16,6,16,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <Ellipse x:Name="ConnectionDot" Width="9" Height="9" Fill="#FFEF4444" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                            <TextBlock Text="CASSINO • LEITOR E AUTO-APOSTA"
-                                       FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                       FontSize="13.5"
-                                       FontWeight="Bold"
-                                       Foreground="White"/>
-                        </StackPanel>
-                        <TextBlock x:Name="WindowStatusText"
-                                   Text="Leitor desativado • Janela alvo: ROB RUN"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="11"
-                                   Foreground="#B3FFFFFF"
-                                   Margin="0,3,0,0"/>
-                        <TextBlock x:Name="EngineStatusText"
-                                   Text="Motor Nativo (Templates Roleta 10/10)"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="10.5"
-                                   Foreground="#80FFFFFF"
-                                   Margin="0,2,0,0"/>
-                    </StackPanel>
-
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="ToggleReaderButton"
-                                Content="Ativar Leitor"
-                                Style="{StaticResource CasinoActionBtn}"
-                                Background="#FF16A34A"
-                                BorderBrush="#FF22C55E"
-                                Margin="0,0,8,0"
-                                Click="ToggleReaderButton_Click"/>
-                        <Button x:Name="ToggleAutoBetButton"
-                                Content="Auto-Aposta: OFF"
-                                Style="{StaticResource CasinoActionBtn}"
-                                Background="#33F59E0B"
-                                BorderBrush="#88F59E0B"
-                                Click="ToggleAutoBetButton_Click"/>
-                    </StackPanel>
-                </Grid>
+            <Border Background="{StaticResource SurfaceCard}" CornerRadius="12" Padding="3">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="TabLive" Content="Ao vivo" Style="{StaticResource TabButton}" IsChecked="True" Checked="Tab_Checked"/>
+                    <RadioButton x:Name="TabPerformance" Content="Desempenho" Style="{StaticResource TabButton}" Checked="Tab_Checked"/>
+                    <RadioButton x:Name="TabAutoBet" Content="Auto-Aposta" Style="{StaticResource TabButton}" Checked="Tab_Checked"/>
+                    <RadioButton x:Name="TabSettings" Content="Ajustes" Style="{StaticResource TabButton}" Checked="Tab_Checked"/>
+                    <RadioButton x:Name="TabConsole" Content="Console" Style="{StaticResource TabButton}" Checked="Tab_Checked"/>
+                </StackPanel>
             </Border>
 
-            <!-- CARD 2: VISUALIZACAO DOS JOGOS AO VIVO + ULTIMO RESULTADO -->
-            <Border Style="{StaticResource CasinoCard}">
+            <StackPanel x:Name="ReaderStatusPanel" Grid.Column="1" Orientation="Horizontal"
+                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,14,0" Background="Transparent">
+                <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="#FF7F879B" VerticalAlignment="Top" Margin="0,4,8,0"/>
                 <StackPanel>
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="Visualização dos Jogos (Ao Vivo)"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="12.5"
-                                   FontWeight="Bold"
-                                   Foreground="White"
-                                   VerticalAlignment="Center"/>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal">
-                            <CheckBox x:Name="OverlayCheckBox"
-                                      Content="Overlay na Mesa"
-                                      Style="{StaticResource CasinoCheckBox}"
-                                      Margin="0,0,12,0"
-                                      Checked="OverlayCheckBox_Changed"
-                                      Unchecked="OverlayCheckBox_Changed"/>
-                            <CheckBox x:Name="LivePreviewCheckBox"
-                                      Content="Preview ao Vivo"
-                                      Style="{StaticResource CasinoCheckBox}"
-                                      Checked="LivePreviewCheckBox_Changed"
-                                      Unchecked="LivePreviewCheckBox_Changed"/>
-                        </StackPanel>
-                    </Grid>
+                    <TextBlock x:Name="ReaderStateText" Text="Leitor desligado" Style="{StaticResource Body}"/>
+                    <TextBlock x:Name="AimStateText" Text="Mira livre" Style="{StaticResource Caption}" FontSize="10.5"/>
+                </StackPanel>
+            </StackPanel>
 
+            <Button x:Name="ToggleReaderButton" Grid.Column="2" Content="Ligar leitor" MinWidth="104"
+                    Style="{StaticResource PrimaryButton}" Click="ToggleReaderButton_Click"/>
+        </Grid>
+
+        <ScrollViewer x:Name="CasinoMenu" Grid.Row="1" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly"
+                      SizeChanged="CasinoMenu_SizeChanged">
+            <Grid Margin="16,0,16,12">
+
+                <!-- ==================== AO VIVO ==================== -->
+                <StackPanel x:Name="LivePanel">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.5*"/>
+                            <ColumnDefinition Width="1.7*"/>
                             <ColumnDefinition Width="10"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Preview da janela do jogo -->
-                        <Border Grid.Column="0"
-                                Background="#AA090B10"
-                                BorderBrush="#26FFFFFF"
-                                BorderThickness="1"
-                                CornerRadius="6"
-                                Height="132"
-                                ClipToBounds="True">
-                            <Grid>
-                                <Image x:Name="GamePreviewImage"
-                                       Stretch="Uniform"
-                                       RenderOptions.BitmapScalingMode="LowQuality"/>
-                                <TextBlock x:Name="GamePreviewPlaceholder"
-                                           Text="Ative o leitor com a janela do jogo aberta para visualizar aqui"
-                                           Foreground="#77FFFFFF"
-                                           FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                           FontSize="11"
-                                           TextWrapping="Wrap"
-                                           TextAlignment="Center"
-                                           Margin="12"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center"/>
-                            </Grid>
+                        <!-- Palpite + mini mesa -->
+                        <Border Style="{StaticResource Card}" Padding="14,12">
+                            <StackPanel>
+                                <Grid Margin="2,0,2,9">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ActiveStrategyTitle" Text="Aguardando giros"
+                                               Foreground="{StaticResource TextStrong}" FontSize="17" FontWeight="Bold"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="ActiveStrategyCount" Grid.Column="1" Style="{StaticResource Caption}"
+                                               Foreground="{StaticResource Mint}" FontWeight="Bold"
+                                               VerticalAlignment="Bottom" Margin="10,0,0,2"/>
+                                </Grid>
+
+                                <Grid x:Name="BoardGrid"/>
+
+                                <TextBlock x:Name="ActiveStrategyTargets" Text="—" Style="{StaticResource Caption}"
+                                           Margin="2,9,2,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
                         </Border>
 
-                        <!-- Ultimo numero + recorte ROI -->
-                        <Border Grid.Column="2"
-                                Background="#AA090B10"
-                                BorderBrush="#26FFFFFF"
-                                BorderThickness="1"
-                                CornerRadius="6"
-                                Padding="10"
-                                Height="132">
+                        <!-- Último giro + mesa -->
+                        <Border Grid.Column="2" Style="{StaticResource Card}" Padding="12">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
-                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
-                                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border x:Name="LastSpinBadge"
-                                            Width="36"
-                                            Height="36"
-                                            CornerRadius="18"
-                                            Background="#FF222834"
-                                            BorderBrush="#55FFFFFF"
-                                            BorderThickness="1.5">
-                                        <TextBlock x:Name="LastSpinNumberText"
-                                                   Text="—"
-                                                   Foreground="White"
-                                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                                   FontSize="16"
-                                                   FontWeight="Bold"
-                                                   HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center"/>
+                                <Grid Margin="2,0,2,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="LastSpinBadge" Width="52" Height="52" CornerRadius="26" Background="#FF20242F">
+                                        <TextBlock x:Name="LastSpinNumberText" Text="—" Foreground="White" FontSize="23" FontWeight="Bold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
-                                    <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="LastSpinDetailText"
-                                                   Text="Sem leitura ainda"
-                                                   Foreground="White"
-                                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                                   FontSize="11.5"
-                                                   FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="SpinCountersText"
-                                                   Text="Giros: 0 (Sessão: 0)"
-                                                   Foreground="#99FFFFFF"
-                                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                                   FontSize="10.5"/>
+                                    <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                        <Grid>
+                                            <TextBlock x:Name="LastSpinTitleText" Text="Sem leitura" Foreground="{StaticResource TextStrong}" FontSize="14" FontWeight="Bold"/>
+                                            <TextBlock x:Name="LastSpinOutcomeText" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+                                        <TextBlock x:Name="LastSpinDetailText" Text="Aguardando giro" Style="{StaticResource Caption}"/>
+                                        <TextBlock x:Name="LastSpinConfidenceText" Style="{StaticResource Caption}" Foreground="{StaticResource TextFaint}"/>
                                     </StackPanel>
-                                </StackPanel>
+                                </Grid>
 
-                                <Border Grid.Row="1"
-                                        Background="#8805070B"
-                                        BorderBrush="#22FFFFFF"
-                                        BorderThickness="1"
-                                        CornerRadius="4"
-                                        Margin="0,8,0,4"
-                                        ClipToBounds="True">
-                                    <Image x:Name="RoiPreviewImage"
-                                           Stretch="Uniform"
-                                           RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                                <Border Grid.Row="1" MinHeight="104" CornerRadius="10" Background="{StaticResource SurfaceWell}">
+                                    <Grid>
+                                        <Border CornerRadius="10" RenderOptions.BitmapScalingMode="HighQuality">
+                                            <Border.Background>
+                                                <ImageBrush x:Name="GamePreviewBrush" Stretch="UniformToFill"/>
+                                            </Border.Background>
+                                        </Border>
+                                        <TextBlock x:Name="GamePreviewPlaceholder" Text="Abra o ROB RUN e ligue o leitor para ver a mesa"
+                                                   Style="{StaticResource Caption}" Foreground="{StaticResource TextFaint}"
+                                                   TextWrapping="Wrap" TextAlignment="Center" Margin="18,0"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Border x:Name="RoiPreviewFrame" Visibility="Collapsed" Width="62" Height="42" CornerRadius="7"
+                                                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="7"
+                                                BorderBrush="#E6FFFFFF" BorderThickness="1.5" ToolTip="Recorte que o leitor usa para ler o número">
+                                            <Border.Background>
+                                                <ImageBrush x:Name="RoiPreviewBrush" Stretch="UniformToFill"/>
+                                            </Border.Background>
+                                        </Border>
+                                    </Grid>
                                 </Border>
-
-                                <TextBlock Grid.Row="2"
-                                           Text="Recorte ROI do resultado"
-                                           Foreground="#77FFFFFF"
-                                           FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                           FontSize="9.5"
-                                           HorizontalAlignment="Center"/>
                             </Grid>
                         </Border>
                     </Grid>
 
-                    <!-- Tira de ultimos resultados -->
-                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                        <TextBlock Text="Últimos:"
-                                   Foreground="#99FFFFFF"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="10.5"
-                                   VerticalAlignment="Center"
-                                   Margin="0,0,6,0"/>
-                        <WrapPanel x:Name="RecentSpinsPanel" Orientation="Horizontal"/>
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- CARD 3: LEITURA DOS JOGOS, PALPITE ATIVO E TOP 6 -->
-            <Border Style="{StaticResource CasinoCard}">
-                <StackPanel>
-                    <Grid Margin="0,0,0,8">
+                    <!-- Últimos números, cada um com o acerto ou erro da indicação -->
+                    <Grid Margin="2,10,2,8" Height="42" ClipToBounds="True">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Leitura dos Jogos e Estratégias (19 simultâneas • trava anti-troca 3g)"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="12.5"
-                                   FontWeight="Bold"
-                                   Foreground="White"
-                                   VerticalAlignment="Center"/>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal">
-                            <Button Content="Resetar Sessão"
-                                    Style="{StaticResource CasinoActionBtn}"
-                                    Padding="9,4"
-                                    FontSize="10.5"
-                                    Margin="0,0,6,0"
-                                    Click="ResetSessionButton_Click"/>
-                            <Button Content="Limpar Histórico"
-                                    Style="{StaticResource CasinoActionBtn}"
-                                    Padding="9,4"
-                                    FontSize="10.5"
-                                    Click="ClearHistoryButton_Click"/>
+                        <WrapPanel x:Name="RecentSpinsPanel" VerticalAlignment="Top"/>
+                        <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="RecentOutcomesSummaryText" Style="{StaticResource Body}" HorizontalAlignment="Right"/>
+                            <TextBlock x:Name="SpinCountersText" Style="{StaticResource Caption}" HorizontalAlignment="Right"/>
                         </StackPanel>
                     </Grid>
 
-                    <!-- Palpite ativo -->
-                    <Border Background="#2200F5B8"
-                            BorderBrush="#6600F5B8"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="10,8"
-                            Margin="0,0,0,8">
-                        <StackPanel>
-                            <TextBlock x:Name="ActiveStrategyTitle"
-                                       Text="Indicação: Aguardando giros"
-                                       Foreground="#FF00F5B8"
-                                       FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                       FontSize="12"
-                                       FontWeight="Bold"/>
-                            <TextBlock x:Name="ActiveStrategyTargets"
-                                       Text="—"
-                                       Foreground="White"
-                                       FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                       FontSize="11"
-                                       TextWrapping="Wrap"
-                                       Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Filtros de estrategia -->
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.5*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="Estratégia" Foreground="#99FFFFFF" FontSize="10" Margin="0,0,0,2"/>
-                            <ComboBox x:Name="StrategyComboBox" Style="{StaticResource CasinoCombo}" SelectionChanged="StrategyFilter_Changed"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Ranking" Foreground="#99FFFFFF" FontSize="10" Margin="0,0,0,2"/>
-                            <ComboBox x:Name="RankingComboBox" Style="{StaticResource CasinoCombo}" SelectionChanged="StrategyFilter_Changed">
-                                <ComboBoxItem Content="Estável" Tag="estavel"/>
-                                <ComboBoxItem Content="ROI %" Tag="roi"/>
-                                <ComboBoxItem Content="Saldo" Tag="saldo"/>
-                            </ComboBox>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="4">
-                            <TextBlock Text="Janela / Warmup" Foreground="#99FFFFFF" FontSize="10" Margin="0,0,0,2"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="4"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="WindowComboBox" Grid.Column="0" Style="{StaticResource CasinoCombo}" SelectionChanged="StrategyFilter_Changed">
-                                    <ComboBoxItem Content="30g" Tag="30"/>
-                                    <ComboBoxItem Content="50g" Tag="50"/>
-                                    <ComboBoxItem Content="100g" Tag="100"/>
-                                    <ComboBoxItem Content="Tudo" Tag="0"/>
-                                </ComboBox>
-                                <ComboBox x:Name="WarmupComboBox" Grid.Column="2" Style="{StaticResource CasinoCombo}" SelectionChanged="StrategyFilter_Changed">
-                                    <ComboBoxItem Content="0g" Tag="0"/>
-                                    <ComboBoxItem Content="10g" Tag="10"/>
-                                    <ComboBoxItem Content="15g" Tag="15"/>
-                                    <ComboBoxItem Content="20g" Tag="20"/>
-                                </ComboBox>
-                            </Grid>
-                        </StackPanel>
-
-                        <CheckBox x:Name="RequireProfitCheckBox"
-                                  Grid.Column="6"
-                                  Content="Só Lucro"
-                                  Style="{StaticResource CasinoCheckBox}"
-                                  VerticalAlignment="Bottom"
-                                  Margin="0,0,0,6"
-                                  Checked="StrategyFilter_Changed"
-                                  Unchecked="StrategyFilter_Changed"/>
-                    </Grid>
-
-                    <!-- Top 6 ranking -->
-                    <StackPanel x:Name="TopStrategiesPanel"/>
-                </StackPanel>
-            </Border>
-
-            <!-- CARD 4: MODELO EXCLUSIVO DO CASSINO (NATIVO + ONNX DEDICADO) -->
-            <Border Style="{StaticResource CasinoCard}">
-                <StackPanel>
-                    <TextBlock Text="Modelo e Jogo do Cassino (Independente da Mira FPS)"
-                               FontFamily="{StaticResource Atkinson Hyperlegible}"
-                               FontSize="12.5"
-                               FontWeight="Bold"
-                               Foreground="White"
-                               Margin="0,0,0,8"/>
-
-                    <Grid Margin="0,0,0,8">
+                    <!-- Modos e resultado -->
+                    <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="10"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="0.8*"/>
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="Motor de Leitura do Cassino" Foreground="#99FFFFFF" FontSize="10" Margin="0,0,0,2"/>
-                            <ComboBox x:Name="EngineModeComboBox" Style="{StaticResource CasinoCombo}" SelectionChanged="EngineModeComboBox_SelectionChanged">
-                                <ComboBoxItem Content="Motor Nativo (Templates Roleta 10/10)" Tag="Native"/>
-                                <ComboBoxItem Content="Modelo ONNX do Cassino (.onnx)" Tag="Onnx"/>
-                            </ComboBox>
-                        </StackPanel>
+                        <Button x:Name="ToggleSimulationButton" Tag="off" Style="{StaticResource ModeTile}"
+                                BorderBrush="{StaticResource Mint}" Click="ToggleSimulationButton_Click"
+                                ToolTip="Banca virtual em tempo real, sem enviar cliques para a mesa">
+                            <StackPanel>
+                                <TextBlock Text="Simulação" Style="{StaticResource Body}" FontWeight="Bold" HorizontalAlignment="Left"/>
+                                <TextBlock x:Name="SimulationStatusLineText" Text="Banca virtual, sem cliques" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Button>
 
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Janela Alvo do Jogo" Foreground="#99FFFFFF" FontSize="10" Margin="0,0,0,2"/>
+                        <Button x:Name="ToggleAutoBetButton" Grid.Column="2" Tag="off" Style="{StaticResource ModeTile}"
+                                BorderBrush="{StaticResource Amber}" Click="ToggleAutoBetButton_Click"
+                                ToolTip="Clica na mesa de verdade. Pausa com a parada de emergência ou ao mover o mouse">
+                            <StackPanel>
+                                <TextBlock Text="Auto-Aposta" Style="{StaticResource Body}" FontWeight="Bold" HorizontalAlignment="Left"/>
+                                <TextBlock x:Name="AutoBetTileStatusText" Text="Desligada" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Button>
+
+                        <Border Grid.Column="4" Style="{StaticResource Card}" Padding="14,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="6"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Border Grid.Column="0"
-                                        Background="#1FFFFFFF"
-                                        BorderBrush="#3AFFFFFF"
-                                        BorderThickness="1"
-                                        CornerRadius="6"
-                                        Height="30">
-                                    <TextBox x:Name="TargetWindowTextBox"
-                                             Text="ROB RUN"
-                                             Foreground="#F2FFFFFF"
-                                             CaretBrush="White"
-                                             Background="Transparent"
-                                             BorderThickness="0"
-                                             VerticalContentAlignment="Center"
-                                             Padding="8,0"
-                                             FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                             FontSize="11.5"/>
-                                </Border>
-                                <Button Grid.Column="2"
-                                        Content="Aplicar"
-                                        Style="{StaticResource CasinoActionBtn}"
-                                        Padding="10,4"
-                                        FontSize="10.5"
-                                        Click="ApplyWindowButton_Click"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="LiveScoreLabel" Text="Saldo real" Style="{StaticResource Body}" FontWeight="Bold" HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="LiveScoreHitsText" Text="Nenhuma aposta" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                                <TextBlock x:Name="LiveScoreValueText" Grid.Column="1" Text="0" Foreground="{StaticResource TextStrong}"
+                                           FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
                             </Grid>
-                        </StackPanel>
+                        </Border>
                     </Grid>
-
-                    <!-- Seletor de arquivo ONNX exclusivo do cassino -->
-                    <Grid Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="6"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="6"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="6"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-
-                        <ComboBox x:Name="CasinoOnnxModelComboBox"
-                                  Grid.Column="0"
-                                  Style="{StaticResource CasinoCombo}"
-                                  SelectionChanged="CasinoOnnxModelComboBox_SelectionChanged"/>
-
-                        <Button Grid.Column="2"
-                                Content="Importar .onnx"
-                                Style="{StaticResource CasinoActionBtn}"
-                                Padding="10,4"
-                                FontSize="10.5"
-                                Click="ImportOnnxButton_Click"/>
-                        <Button Grid.Column="4"
-                                Content="Atualizar"
-                                Style="{StaticResource CasinoActionBtn}"
-                                Padding="9,4"
-                                FontSize="10.5"
-                                Click="RefreshOnnxModelsButton_Click"/>
-                        <Button Grid.Column="6"
-                                Content="Abrir Pasta"
-                                Style="{StaticResource CasinoActionBtn}"
-                                Padding="9,4"
-                                FontSize="10.5"
-                                Click="OpenCasinoModelsFolderButton_Click"/>
-                    </Grid>
-
-                    <TextBlock x:Name="OnnxInfoHintText"
-                               Text="Pasta dedicada: bin\models\casino\. Coloque ou importe um .onnx treinado para cassino sem alterar os modelos da aba Mira."
-                               Foreground="#88FFFFFF"
-                               FontFamily="{StaticResource Atkinson Hyperlegible}"
-                               FontSize="10"
-                               TextWrapping="Wrap"/>
                 </StackPanel>
-            </Border>
 
-            <!-- CARD 5: CONFIGURACAO DO AUTO-APOSTA (TRAVAS DE SEGURANCA) -->
-            <Border Style="{StaticResource CasinoCard}" BorderBrush="#55F59E0B">
-                <StackPanel>
-                    <Grid Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="Auto-Aposta (Opcional — Ativação Manual)"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="12.5"
-                                   FontWeight="Bold"
-                                   Foreground="#FFFBBF24"/>
-                        <TextBlock x:Name="AutoBetStatusText"
-                                   Grid.Column="1"
-                                   Text="Desativado"
-                                   Foreground="#CCFFFFFF"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="11"/>
-                    </Grid>
+                <!-- ==================== DESEMPENHO ==================== -->
+                <StackPanel x:Name="PerformancePanel" Visibility="Collapsed">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Resultado das indicações" Style="{StaticResource CardTitle}"/>
+                                    <TextBlock x:Name="SummarySourceSubtitleText" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                                <ComboBox x:Name="SummarySourceComboBox" Grid.Column="1" Width="190" Style="{StaticResource Picker}"
+                                          SelectionChanged="SummarySourceComboBox_SelectionChanged">
+                                    <ComboBoxItem Content="Histórico completo" Tag="CsvAllHistory"/>
+                                    <ComboBoxItem Content="Última sessão" Tag="CsvLastSession"/>
+                                    <ComboBoxItem Content="Banca virtual ao vivo" Tag="VirtualLive"/>
+                                </ComboBox>
+                            </Grid>
 
-                    <!-- Placar real do Auto-Aposta -->
-                    <Border Background="#26090B10"
-                            BorderBrush="#33F59E0B"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="9,6"
-                            Margin="0,2,0,8">
-                        <TextBlock x:Name="RealAutoBetScoreText"
-                                   Text="Placar Real: 0 apostas • Saldo: 0 un. • Erros seg.: 0 • Paroli: 1x"
-                                   Foreground="#F2FFFFFF"
-                                   FontFamily="{StaticResource Atkinson Hyperlegible}"
-                                   FontSize="11"
-                                   FontWeight="SemiBold"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Lucro" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="SummaryNetProfitText" Text="0 un." Style="{StaticResource Metric}"/>
+                                    <TextBlock x:Name="SummaryRoiText" Text="Retorno 0,0%" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Acerto" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="SummaryHitRateText" Text="0,0%" Style="{StaticResource Metric}"/>
+                                    <TextBlock x:Name="SummaryHitsRatioText" Text="0 de 0 apostas" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Maior sequência" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="SummaryStreaksText" Text="0 V · 0 D" Style="{StaticResource Metric}"/>
+                                    <TextBlock x:Name="SummaryCurrentStreakText" Text="Atual: nenhuma" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="3">
+                                    <TextBlock Text="Pior queda" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="SummaryDrawdownText" Text="0 un." Style="{StaticResource Metric}"/>
+                                    <TextBlock x:Name="SummaryParoliText" Text="Paroli 1x" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid Margin="0,14,0,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="112"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Canvas x:Name="EquityChartCanvas" ClipToBounds="True" SizeChanged="EquityChartCanvas_SizeChanged"/>
+                                <TextBlock x:Name="EquityChartEmptyText" Text="Ainda não há apostas encerradas aqui"
+                                           Style="{StaticResource Caption}" Foreground="{StaticResource TextFaint}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="EquityChartRangeText" Grid.Row="1" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+                            </Grid>
+
+                            <TextBlock x:Name="SummaryStopReasonText" Visibility="Collapsed" Style="{StaticResource Caption}"
+                                       Foreground="{StaticResource Amber}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        </StackPanel>
                     </Border>
 
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Margin="0,10,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Ranking de estratégias" Style="{StaticResource CardTitle}" Margin="0,0,0,10"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.7*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Estratégia em uso" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="StrategyComboBox" Style="{StaticResource Picker}" SelectionChanged="StrategyFilter_Changed"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Ordenar por" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="RankingComboBox" Style="{StaticResource Picker}" SelectionChanged="StrategyFilter_Changed">
+                                        <ComboBoxItem Content="Estável" Tag="estavel"/>
+                                        <ComboBoxItem Content="Retorno" Tag="roi"/>
+                                        <ComboBoxItem Content="Saldo" Tag="saldo"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="4">
+                                    <TextBlock Text="Janela" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="WindowComboBox" Style="{StaticResource Picker}" SelectionChanged="StrategyFilter_Changed">
+                                        <ComboBoxItem Content="30 giros" Tag="30"/>
+                                        <ComboBoxItem Content="50 giros" Tag="50"/>
+                                        <ComboBoxItem Content="100 giros" Tag="100"/>
+                                        <ComboBoxItem Content="Tudo" Tag="0"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="6">
+                                    <TextBlock Text="Aquecimento" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="WarmupComboBox" Style="{StaticResource Picker}" SelectionChanged="StrategyFilter_Changed">
+                                        <ComboBoxItem Content="Nenhum" Tag="0"/>
+                                        <ComboBoxItem Content="10 giros" Tag="10"/>
+                                        <ComboBoxItem Content="15 giros" Tag="15"/>
+                                        <ComboBoxItem Content="20 giros" Tag="20"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
 
-                        <StackPanel Grid.Column="0">
-                            <TextBlock x:Name="AutoDelayLabel" Text="Delay pós-giro: 2.5s" Foreground="#CCFFFFFF" FontSize="10"/>
-                            <Slider x:Name="AutoDelaySlider" Minimum="0.5" Maximum="8.0" SmallChange="0.5" TickFrequency="0.5" IsSnapToTickEnabled="True" Value="2.5" ValueChanged="AutoBetSetting_Changed"/>
+                            <CheckBox x:Name="RequireProfitCheckBox" Style="{StaticResource SwitchRow}" Margin="0,8,0,6"
+                                      Checked="StrategyFilter_Changed" Unchecked="StrategyFilter_Changed">
+                                <StackPanel>
+                                    <TextBlock Text="Indicar só quem está no lucro" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Sem estratégia positiva, nenhuma aposta é indicada" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </CheckBox>
+
+                            <Grid Margin="10,4,10,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="26"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="80"/>
+                                    <ColumnDefinition Width="86"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="1" Text="Estratégia" Style="{StaticResource Caption}"/>
+                                <TextBlock Grid.Column="2" Text="Acerto" Style="{StaticResource Caption}" HorizontalAlignment="Right"/>
+                                <TextBlock Grid.Column="3" Text="Retorno" Style="{StaticResource Caption}" HorizontalAlignment="Right"/>
+                                <TextBlock Grid.Column="4" Text="Saldo" Style="{StaticResource Caption}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Border Height="1" Background="{StaticResource Hairline}" Margin="0,0,0,3"/>
+                            <StackPanel x:Name="TopStrategiesPanel"/>
                         </StackPanel>
-
-                        <StackPanel Grid.Column="2">
-                            <TextBlock x:Name="AutoIntervalLabel" Text="Intervalo: 120ms" Foreground="#CCFFFFFF" FontSize="10"/>
-                            <Slider x:Name="AutoIntervalSlider" Minimum="60" Maximum="350" SmallChange="10" TickFrequency="10" IsSnapToTickEnabled="True" Value="120" ValueChanged="AutoBetSetting_Changed"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="4">
-                            <TextBlock x:Name="AutoClicksLabel" Text="Cliques/casa: 1" Foreground="#CCFFFFFF" FontSize="10"/>
-                            <Slider x:Name="AutoClicksSlider" Minimum="1" Maximum="5" SmallChange="1" TickFrequency="1" IsSnapToTickEnabled="True" Value="1" ValueChanged="AutoBetSetting_Changed"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="6">
-                            <TextBlock x:Name="AutoMaxLabel" Text="Limite giros: Ilim." Foreground="#CCFFFFFF" FontSize="10"/>
-                            <Slider x:Name="AutoMaxSlider" Minimum="0" Maximum="100" SmallChange="5" TickFrequency="5" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Stop-Win, Stop-Loss e Stop por erros seguidos -->
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0">
-                            <TextBlock x:Name="StopWinLabel" Text="Stop-Win: Off" Foreground="#FF4ADE80" FontSize="10"/>
-                            <Slider x:Name="StopWinSlider" Minimum="0" Maximum="100" SmallChange="5" TickFrequency="5" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="2">
-                            <TextBlock x:Name="StopLossLabel" Text="Stop-Loss: Off" Foreground="#FFF87171" FontSize="10"/>
-                            <Slider x:Name="StopLossSlider" Minimum="0" Maximum="100" SmallChange="5" TickFrequency="5" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="4">
-                            <TextBlock x:Name="MaxLossesLabel" Text="Stop erros seg.: Off" Foreground="#FFFBBF24" FontSize="10"/>
-                            <Slider x:Name="MaxLossesSlider" Minimum="0" Maximum="10" SmallChange="1" TickFrequency="1" IsSnapToTickEnabled="True" Value="0" ValueChanged="AutoBetSetting_Changed"/>
-                        </StackPanel>
-                    </Grid>
-
-                    <WrapPanel Orientation="Horizontal">
-                        <CheckBox x:Name="ParoliProgressionCheckBox"
-                                  Content="Progressão Paroli (1x → 2x → 4x)"
-                                  Style="{StaticResource CasinoCheckBox}"
-                                  Margin="0,0,14,4"
-                                  Checked="AutoBetSetting_Changed"
-                                  Unchecked="AutoBetSetting_Changed"/>
-                        <CheckBox x:Name="RequireForegroundCheckBox"
-                                  Content="Só clicar com o jogo em foco"
-                                  Style="{StaticResource CasinoCheckBox}"
-                                  Margin="0,0,14,4"
-                                  Checked="AutoBetSetting_Changed"
-                                  Unchecked="AutoBetSetting_Changed"/>
-                        <CheckBox x:Name="PauseOnMouseMoveCheckBox"
-                                  Content="Pausar se eu mover o mouse"
-                                  Style="{StaticResource CasinoCheckBox}"
-                                  Margin="0,0,0,4"
-                                  Checked="AutoBetSetting_Changed"
-                                  Unchecked="AutoBetSetting_Changed"/>
-                    </WrapPanel>
-
-                    <TextBlock Text="Sempre inicia desligado ao abrir o KORVUS. A ficha selecionada no jogo será clicada nas casas da estratégia ativa; pressione a tecla de Parada de Emergência (Delete) para desligar na hora."
-                               Foreground="#88FFFFFF"
-                               FontFamily="{StaticResource Atkinson Hyperlegible}"
-                               FontSize="10"
-                               TextWrapping="Wrap"
-                               Margin="0,6,0,0"/>
+                    </Border>
                 </StackPanel>
-            </Border>
 
-        </StackPanel>
-    </ScrollViewer>
+                <!-- ==================== AUTO-APOSTA ==================== -->
+                <StackPanel x:Name="AutoBetPanel" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="1.35*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Button x:Name="ToggleAutoBetPanelButton" Tag="off" Style="{StaticResource ModeTile}"
+                                BorderBrush="{StaticResource Amber}" Click="ToggleAutoBetButton_Click">
+                            <StackPanel>
+                                <TextBlock x:Name="AutoBetHeadlineText" Text="Desligada" Foreground="{StaticResource TextStrong}" FontSize="17" FontWeight="Bold"/>
+                                <TextBlock x:Name="AutoBetStatusText" Style="{StaticResource Caption}" TextWrapping="Wrap" MaxHeight="32" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Button>
+
+                        <Border Grid.Column="2" Style="{StaticResource Card}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Saldo real" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="RealNetText" Text="0 un." Style="{StaticResource Metric}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Acertos" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="RealHitsText" Text="0 de 0" Style="{StaticResource Metric}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Erros seguidos" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="RealLossesText" Text="0" Style="{StaticResource Metric}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="3">
+                                    <TextBlock Text="Paroli" Style="{StaticResource Caption}"/>
+                                    <TextBlock x:Name="RealParoliText" Text="1x" Style="{StaticResource Metric}"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="Parar sozinha" Style="{StaticResource CardTitle}" Margin="0,0,0,10"/>
+
+                                <Grid><TextBlock Text="Ao ganhar" Style="{StaticResource Body}"/><TextBlock x:Name="StopWinLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="StopWinSlider" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="100" SmallChange="5" LargeChange="5" TickFrequency="5" ValueChanged="AutoBetSetting_Changed" Margin="0,0,0,6"/>
+
+                                <Grid><TextBlock Text="Ao perder" Style="{StaticResource Body}"/><TextBlock x:Name="StopLossLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="StopLossSlider" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="100" SmallChange="5" LargeChange="5" TickFrequency="5" ValueChanged="AutoBetSetting_Changed" Margin="0,0,0,6"/>
+
+                                <Grid><TextBlock Text="Após erros seguidos" Style="{StaticResource Body}"/><TextBlock x:Name="MaxLossesLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="MaxLossesSlider" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="10" SmallChange="1" LargeChange="1" TickFrequency="1" ValueChanged="AutoBetSetting_Changed" Margin="0,0,0,6"/>
+
+                                <Grid><TextBlock Text="Limite de apostas" Style="{StaticResource Body}"/><TextBlock x:Name="AutoMaxLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="AutoMaxSlider" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="100" SmallChange="5" LargeChange="5" TickFrequency="5" ValueChanged="AutoBetSetting_Changed"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Column="2" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="Cliques" Style="{StaticResource CardTitle}" Margin="0,0,0,10"/>
+
+                                <Grid><TextBlock Text="Fichas por casa" Style="{StaticResource Body}"/><TextBlock x:Name="AutoClicksLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="AutoClicksSlider" Style="{StaticResource ThinSlider}" Minimum="1" Maximum="5" SmallChange="1" LargeChange="1" TickFrequency="1" Value="1" ValueChanged="AutoBetSetting_Changed" Margin="0,0,0,6"/>
+
+                                <Grid><TextBlock Text="Máximo de fichas por giro" Style="{StaticResource Body}"/><TextBlock x:Name="AutoMaxChipsLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="AutoMaxChipsSlider" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="20" SmallChange="1" LargeChange="1" TickFrequency="1" Value="4" ValueChanged="AutoBetSetting_Changed" Margin="0,0,0,6"/>
+
+                                <Grid><TextBlock Text="Intervalo entre cliques" Style="{StaticResource Body}"/><TextBlock x:Name="AutoIntervalLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="AutoIntervalSlider" Style="{StaticResource ThinSlider}" Minimum="60" Maximum="350" SmallChange="10" LargeChange="10" TickFrequency="10" Value="120" ValueChanged="AutoBetSetting_Changed" Margin="0,0,0,6"/>
+
+                                <Grid><TextBlock Text="Espera mínima após o giro" Style="{StaticResource Body}"/><TextBlock x:Name="AutoDelayLabel" Style="{StaticResource SliderValue}"/></Grid>
+                                <Slider x:Name="AutoDelaySlider" Style="{StaticResource ThinSlider}" Minimum="0.5" Maximum="8.0" SmallChange="0.5" LargeChange="0.5" TickFrequency="0.5" Value="2.5" ValueChanged="AutoBetSetting_Changed"/>
+                                <TextBlock Text="Depois disso, ela ainda espera a mesa abrir para apostar." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="16,10">
+                        <StackPanel>
+                            <Grid Margin="0,2,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Tecla para desativar Auto-Aposta" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Aperte a qualquer momento (mesmo no jogo) para desligar. Mexer no mouse não cancela mais." Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <ComboBox x:Name="AutoBetStopKeyComboBox"
+                                          Grid.Column="1"
+                                          Width="88"
+                                          Style="{StaticResource Picker}"
+                                          VerticalAlignment="Center"
+                                          SelectionChanged="AutoBetStopKeyComboBox_SelectionChanged">
+                                    <ComboBoxItem Content="F1" Tag="F1"/>
+                                    <ComboBoxItem Content="F2" Tag="F2"/>
+                                    <ComboBoxItem Content="F3" Tag="F3"/>
+                                    <ComboBoxItem Content="F4" Tag="F4"/>
+                                    <ComboBoxItem Content="F5" Tag="F5"/>
+                                    <ComboBoxItem Content="F6" Tag="F6"/>
+                                    <ComboBoxItem Content="F7" Tag="F7"/>
+                                    <ComboBoxItem Content="F8" Tag="F8"/>
+                                    <ComboBoxItem Content="F9" Tag="F9"/>
+                                    <ComboBoxItem Content="F10" Tag="F10"/>
+                                    <ComboBoxItem Content="F11" Tag="F11"/>
+                                    <ComboBoxItem Content="F12" Tag="F12"/>
+                                </ComboBox>
+                            </Grid>
+                            <Border Height="1" Background="{StaticResource Hairline}" Margin="0,4"/>
+                            <CheckBox x:Name="RequireForegroundCheckBox" Style="{StaticResource SwitchRow}" Checked="AutoBetSetting_Changed" Unchecked="AutoBetSetting_Changed">
+                                <StackPanel>
+                                    <TextBlock Text="Clicar só com o jogo em foco" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Evita cliques em outras janelas" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </CheckBox>
+                            <Border Height="1" Background="{StaticResource Hairline}" Margin="0,4"/>
+                            <CheckBox x:Name="ParoliProgressionCheckBox" Style="{StaticResource SwitchRow}" Checked="AutoBetSetting_Changed" Unchecked="AutoBetSetting_Changed">
+                                <StackPanel>
+                                    <TextBlock Text="Progressão Paroli" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Dobra após cada acerto (1x, 2x, 4x) e volta a 1x quando perde" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </CheckBox>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ==================== AJUSTES ==================== -->
+                <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Leitura do número" Style="{StaticResource CardTitle}"/>
+                                <TextBlock x:Name="EngineStatusText" Grid.Column="1" Style="{StaticResource Caption}" Margin="16,0,0,0"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Motor" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="EngineModeComboBox" Style="{StaticResource Picker}" SelectionChanged="EngineModeComboBox_SelectionChanged">
+                                        <ComboBoxItem Content="Nativo (sem modelo)" Tag="Native"/>
+                                        <ComboBoxItem Content="Modelo ONNX" Tag="Onnx"/>
+                                        <ComboBoxItem Content="Conjunto (ONNX + nativo)" Tag="Ensemble"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Janela do jogo" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{StaticResource SurfaceWell}" CornerRadius="9" Height="32">
+                                            <TextBox x:Name="TargetWindowTextBox" Text="ROB RUN" Foreground="{StaticResource TextStrong}"
+                                                     CaretBrush="{StaticResource Crimson}" Background="Transparent" BorderThickness="0"
+                                                     VerticalContentAlignment="Center" Padding="10,0" FontSize="12"
+                                                     FontFamily="{StaticResource Atkinson Hyperlegible}"/>
+                                        </Border>
+                                        <Button Grid.Column="1" Content="Aplicar" Style="{StaticResource QuietButton}" Margin="6,0,0,0" Click="ApplyWindowButton_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock Text="Arquivo do modelo" Style="{StaticResource Caption}" Margin="0,10,0,4"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="CasinoOnnxModelComboBox" Style="{StaticResource Picker}" SelectionChanged="CasinoOnnxModelComboBox_SelectionChanged"/>
+                                <Button Grid.Column="1" Content="Importar" Style="{StaticResource QuietButton}" Margin="6,0,0,0" Click="ImportOnnxButton_Click"/>
+                                <Button Grid.Column="2" Content="Atualizar lista" Style="{StaticResource QuietButton}" Margin="6,0,0,0" Click="RefreshOnnxModelsButton_Click"/>
+                                <Button Grid.Column="3" Content="Abrir pasta" Style="{StaticResource QuietButton}" Margin="6,0,0,0" Click="OpenCasinoModelsFolderButton_Click"/>
+                            </Grid>
+                            <TextBlock Text="Os modelos do Cassino ficam em bin\models\casino e não mudam os da Mira." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="16,8">
+                        <StackPanel>
+                            <CheckBox x:Name="OverlayCheckBox" Style="{StaticResource SwitchRow}" Checked="OverlayCheckBox_Changed" Unchecked="OverlayCheckBox_Changed">
+                                <StackPanel>
+                                    <TextBlock Text="Marcar as casas na mesa" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Mostra o palpite por cima do jogo" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </CheckBox>
+                            <Border Height="1" Background="{StaticResource Hairline}" Margin="0,4"/>
+                            <CheckBox x:Name="LivePreviewCheckBox" Style="{StaticResource SwitchRow}" Checked="LivePreviewCheckBox_Changed" Unchecked="LivePreviewCheckBox_Changed">
+                                <StackPanel>
+                                    <TextBlock Text="Prévia da mesa" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Miniatura do jogo na aba Ao vivo" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </CheckBox>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}" Margin="0,10,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Text="Sessão e histórico" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                <TextBlock Text="Limpar o histórico salva um backup antes" Style="{StaticResource Caption}"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Zerar sessão" Style="{StaticResource QuietButton}" Click="ResetSessionButton_Click"/>
+                            <Button Grid.Column="2" Content="Limpar histórico" Foreground="#FFFB7185" Style="{StaticResource QuietButton}" Margin="6,0,0,0" Click="ClearHistoryButton_Click"/>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- ==================== CONSOLE ==================== -->
+                <StackPanel x:Name="ConsolePanel" Visibility="Collapsed">
+                    <Grid Margin="2,0,2,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ConsoleFooterText" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Copiar" Style="{StaticResource QuietButton}" Click="CopyConsoleButton_Click"/>
+                        <Button Grid.Column="2" Content="Limpar" Style="{StaticResource QuietButton}" Margin="6,0,0,0" Click="ClearConsoleButton_Click"/>
+                    </Grid>
+                    <Border x:Name="ConsoleBox" Style="{StaticResource Card}" Padding="14,12,6,12" Height="280">
+                        <ScrollViewer x:Name="ConsoleScrollViewer" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="ActivityConsoleList"/>
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

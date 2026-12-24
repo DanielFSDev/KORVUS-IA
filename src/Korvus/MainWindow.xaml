@@ -10,6 +10,7 @@
         theme:ThemeBehavior.AutoRegister="True"
         mc:Ignorable="d"
         Title="Korvus"
+        Icon="pack://application:,,,/Graphics/Korvus.ico"
         Height="480"
         MinHeight="444"
         Width="740"
@@ -268,6 +269,7 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
 
                             <Ellipse x:Name="RobRunSessionDot"
@@ -377,8 +379,43 @@
                                 </Button.Template>
                             </Button>
 
-                            <Button x:Name="HistorySessionButton"
+                            <Button x:Name="FarmSessionButton"
                                     Grid.Column="5"
+                                    Content="Farm"
+                                    Foreground="#DDFFFFFF"
+                                    Background="#1822C55E"
+                                    BorderBrush="#4422C55E"
+                                    BorderThickness="1"
+                                    FontFamily="{StaticResource Atkinson Hyperlegible}"
+                                    FontSize="10"
+                                    Padding="8,1"
+                                    Height="20"
+                                    Cursor="Hand"
+                                    VerticalAlignment="Center"
+                                    Margin="6,0,0,0"
+                                    ToolTip="Métricas de farm ([Info] Use target:) e timers de estufa/lab"
+                                    Click="FarmSessionButton_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="bd"
+                                                CornerRadius="4"
+                                                Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+
+                            <Button x:Name="HistorySessionButton"
+                                    Grid.Column="6"
                                     Content="Histórico"
                                     Foreground="#DDFFFFFF"
                                     Background="#18FFFFFF"
@@ -416,7 +453,7 @@
                             </Button>
 
                             <Button x:Name="CopySessionButton"
-                                    Grid.Column="6"
+                                    Grid.Column="7"
                                     Content="Copiar"
                                     Foreground="#EEFFFFFF"
                                     Background="#1FFFFFFF"

@@ -68,10 +68,10 @@ public sealed class GameProtocolParser
                     _assemblies.Remove(key);
                     List<string> ids = ExtractEosIds(message);
                     Program.LogLine($"frag completa type={header.Type:X4} total={header.Total} ids={ids.Count}");
+                    // Only full roster messages (>=2 IDs) count as the room population.
+                    // Single-ID / name records are per-player updates and are not joins.
                     if (ids.Count >= 2)
                         rosterEvent = _roster.ApplySnapshot(ids, timestamp);
-                    else if (ids.Count == 1)
-                        rosterEvent = _roster.ApplyJoin(ids, timestamp);
                 }
             }
             else
@@ -83,13 +83,10 @@ public sealed class GameProtocolParser
                 if (ids.Count == 0)
                     return;
 
-                if (ids.Count >= 2)
-                    Program.LogLine($"msg unica ids={ids.Count} len={payload.Length}");
-
-                EnsureEndpoint(sourceIp);
-                rosterEvent = ids.Count >= 2
-                    ? _roster.ApplySnapshot(ids, timestamp)
-                    : _roster.ApplyJoin(ids, timestamp);
+                // Single-ID messages are per-player presence updates, not joins.
+                // Counting them inflated the roster (e.g. 31 instead of 20).
+                Program.LogLine($"msg unica ids={ids.Count} (presenca - ignorado)");
+                return;
             }
         }
 

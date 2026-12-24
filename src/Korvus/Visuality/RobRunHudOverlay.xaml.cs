@@ -406,7 +406,7 @@ namespace Korvus.Visuality
             }
 
             // Players roster row (RobRunHelper sniff)
-            if (!info.InRoom || roster == null || !string.Equals(roster.RoomId, info.RoomId, StringComparison.Ordinal))
+            if (!info.InRoom || string.Equals(roleDisplay, "Lobby", StringComparison.Ordinal) || roster == null || !string.Equals(roster.RoomId, info.RoomId, StringComparison.Ordinal))
             {
                 PlayersText.Text = "—";
                 PlayersText.Foreground = MutedTextBrush;
@@ -418,7 +418,7 @@ namespace Korvus.Visuality
             }
             else
             {
-                PlayersText.Text = $"≥ {roster.Players} vistos";
+                PlayersText.Text = "—";
                 PlayersText.Foreground = MutedTextBrush;
             }
 

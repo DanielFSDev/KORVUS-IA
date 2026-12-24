@@ -1,39 +1,37 @@
 # KORVUS IA
 
-Assistente de mira com inteligência artificial para jogos FPS. Desenvolvido em C# com .NET 8, usa modelos YOLO (`.onnx`) com DirectML para detectar inimigos em tempo real e estabilizar a mira automaticamente.
+Projeto de estudo e aprendizado em visão computacional e inferência em tempo real com C# e .NET 8. Utiliza modelos YOLO (`.onnx`) com ONNX Runtime e DirectML para experimentar captura de tela via DirectX 11 (DXGI), detecção de objetos em baixa latência e controle de movimento/suavização.
 
 - **Responsável / Mantenedor:** [DanielFSDev](https://github.com/DanielFSDev/KORVUS-IA)
 
-> **Aviso:** o uso deste tipo de ferramenta pode violar os termos de serviço de jogos e resultar em banimento. Use por sua conta e risco.
+> **Aviso de Finalidade Educacional e Ambiente Autorizado:** este projeto foi desenvolvido **exclusivamente para fins de estudo, pesquisa e aprendizado** em visão computacional, ONNX Runtime, DirectX e WPF. Ele é utilizado **apenas em um ambiente de teste controlado e com permissão explícita**. Não é destinado ao uso em jogos online ou ambientes sem autorização.
 
 ---
 
 ## Como Funciona
 
-1. **Captura de Tela** — captura a tela do jogo via DirectX 11 (DXGI) direto da GPU, sem impacto perceptível no FPS.
-2. **Detecção por IA** — a imagem capturada é processada pelo modelo YOLOv8 usando ONNX Runtime com aceleração DirectML na GPU.
+1. **Captura de Tela** — captura quadros de um ambiente de teste via DirectX 11 (DXGI) direto da GPU, com baixa sobrecarga.
+2. **Detecção por IA** — a imagem capturada é processada por modelos YOLOv8 usando ONNX Runtime com aceleração DirectML na GPU.
 3. **Mapeamento de Coordenadas** — as coordenadas detectadas são convertidas para a resolução real do monitor usando escala proporcional.
-4. **Suavização de Mira (EMA)** — opcional (desativada por padrão); quando ativada, aplica Média Móvel Exponencial para suavizar movimentos do mouse e reduzir tremores.
-5. **Ajuste Independente de FPS** — ajusta a velocidade do mouse com decaimento exponencial para manter comportamento consistente em diferentes taxas de quadros.
-6. **Zona Morta** — quando a mira já está a menos de 6 pixels do alvo, o movimento para, evitando micro-tremores.
-7. **Trava de Alvo** — se o inimigo some por menos de 160ms, o sistema mantém a posição prevista e não pula para outro alvo.
+4. **Suavização de Movimento (EMA)** — opcional (desativada por padrão); quando ativada, aplica Média Móvel Exponencial para suavizar deslocamentos e reduzir tremores.
+5. **Ajuste Independente de FPS** — ajusta a resposta do movimento com decaimento exponencial para manter comportamento consistente em diferentes taxas de quadros.
+6. **Zona Morta** — quando o ponto de referência já está a menos de 6 pixels do alvo, o movimento para, evitando micro-oscilações.
+7. **Estabilização de Alvo** — se a detecção oscila por menos de 160ms, o rastreamento mantém a referência prevista para evitar saltos bruscos.
 
 ---
 
-## Funciona em Qualquer Jogo FPS
+## Escopo e Ambiente de Teste
 
-O KORVUS opera por captura de tela e movimentação de mouse — não injeta código, não lê memória e não depende de um jogo específico. Funciona em jogos FPS que rodem no Windows, como:
+O KORVUS opera apenas por captura de tela e simulação de entrada em nível de usuário — não injeta código, não lê memória de outros processos e não modifica binários de terceiros.
 
-- Counter-Strike 2
-- Valorant
-- Apex Legends
-- Fortnite
-- Call of Duty (Warzone, MW, BO6)
-- Rainbow Six Siege
-- Overwatch 2
-- PUBG
-- Battlefield
-- Outros títulos FPS
+O foco deste repositório é o aprendizado prático de:
+
+- Captura de tela de baixa latência no Windows (DXGI Desktop Duplication e fallback GDI+)
+- Inferência ONNX com aceleração por GPU (DirectML) e pré-processamento em memória
+- Filtros temporais, suavização exponencial (EMA), filtro de Kalman e estabilização de rastreamento
+- Arquitetura de interface desktop em WPF (.NET 8) e testes automatizados com xUnit
+
+Todos os experimentos e validações são conduzidos **somente em ambientes de teste autorizados e com permissão**.
 
 ---
 
@@ -71,10 +69,10 @@ O KORVUS opera por captura de tela e movimentação de mouse — não injeta có
 | **Redragon (SendInput)** — padrão | Qualquer mouse compatível com Windows (USB, sem fio ou Bluetooth). Usa a API `SendInput` do Windows; não exige marca Redragon, driver ou software extra. |
 | **Arduino** | Arduino Leonardo, Micro ou Pro Micro com firmware compatível e Cabo USB. |
 
-O modo **Redragon (SendInput)** envia movimento relativo e cliques esquerdos pelo Windows. Alguns jogos ou anti-cheats podem bloquear ou ignorar entrada sintética.
+O modo **Redragon (SendInput)** envia movimento relativo e cliques esquerdos pela API padrão do Windows no ambiente de teste.
 
 - **Fallback automático:** valores desconhecidos ou legados (como `LG HUB`, desativado na interface) são normalizados para **Redragon (SendInput)**, e falhas na seleção ou em tempo de execução no **Arduino** degradam automaticamente para **Redragon (SendInput)**.
-- **Aceleração do ponteiro:** movimentos relativos via `SendInput` (`MOUSEEVENTF_MOVE`) sofrem influência da velocidade do ponteiro do Windows e da opção *"Aprimorar precisão do ponteiro"* em jogos que não usam Raw Input. Para ganho consistente, recomenda-se manter a velocidade do ponteiro em **6/11 (10)** e desativar *"Aprimorar precisão do ponteiro"*.
+- **Aceleração do ponteiro:** movimentos relativos via `SendInput` (`MOUSEEVENTF_MOVE`) sofrem influência da velocidade do ponteiro do Windows e da opção *"Aprimorar precisão do ponteiro"* em aplicações que não usam Raw Input. Para ganho consistente nos testes, recomenda-se manter a velocidade do ponteiro em **6/11 (10)** e desativar *"Aprimorar precisão do ponteiro"*.
 
 ---
 
@@ -162,8 +160,8 @@ KORVUS-IA/
 
 ---
 
-## Autoria e Licença
+## Autoria e Uso
 
 - **Mantenedor:** [DanielFSDev](https://github.com/DanielFSDev)
 
-O uso, a modificação e a distribuição são livres para fins de estudo e uso pessoal. A venda deste produto não é permitida sem autorização prévia.
+Este repositório é mantido exclusivamente para fins de estudo, aprendizado técnico e experimentação em ambientes de teste controlados e autorizados. A venda deste projeto não é permitida sem autorização prévia.

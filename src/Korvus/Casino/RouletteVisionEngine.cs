@@ -18,6 +18,9 @@ namespace Korvus.Casino
         private const double MinNccScore = 0.70;
 
         private readonly float[][] _templates = new float[10][];
+        private readonly double[] _templateMeans = new double[10];
+        private readonly double[] _templateNorms = new double[10];
+        private readonly float[] _shiftScratch = new float[TemplateSize];
         private readonly bool _templatesLoaded;
 
         public bool IsReady => _templatesLoaded;
@@ -57,6 +60,18 @@ namespace Korvus.Casino
                     var tpl = new float[TemplateSize];
                     Buffer.BlockCopy(raw, d * TemplateSize * sizeof(float), tpl, 0, TemplateSize * sizeof(float));
                     _templates[d] = tpl;
+
+                    double mean = 0;
+                    for (int i = 0; i < TemplateSize; i++) mean += tpl[i];
+                    mean /= TemplateSize;
+                    double normSq = 0;
+                    for (int i = 0; i < TemplateSize; i++)
+                    {
+                        double diff = tpl[i] - mean;
+                        normSq += diff * diff;
+                    }
+                    _templateMeans[d] = mean;
+                    _templateNorms[d] = Math.Sqrt(normSq);
                 }
                 return true;
             }
@@ -81,7 +96,8 @@ namespace Korvus.Casino
 
         public RouletteDetectionResult? DetectSpin(CapturedWindowFrame frame)
         {
-            if (!_templatesLoaded || frame.Width < 200 || frame.Height < 200)
+            if (!_templatesLoaded || frame.Width < 200 || frame.Height < 200 ||
+                frame.BgraPixels == null || frame.BgraPixels.Length < frame.Width * frame.Height * 4)
                 return null;
 
             var (x0, y0, x1, y1) = GetDiamondRoi(frame.Width, frame.Height);
@@ -142,19 +158,23 @@ namespace Korvus.Casino
                 if (components.Count == 1)
                 {
                     var glyph = NormalizeGlyph(components[0].Pixels, components[0].Width, components[0].Height);
-                    double sc = NccShift(glyph, _templates[0]);
+                    double sc = NccShift(glyph, 0);
                     if (sc >= MinNccScore)
                         return new RouletteDetectionResult(0, Math.Round(sc, 3), color, "Nativo (NCC)");
                 }
                 return null;
             }
 
-            if (components.Count is not (1 or 2))
+            if (components.Count < 1 || components.Count > 4)
                 return null;
 
             var glyphs = components
                 .Select(c => NormalizeGlyph(c.Pixels, c.Width, c.Height))
                 .ToArray();
+
+            // Memoize per-glyph digit NCC scores once per frame (<= 20 checks instead of ~420).
+            var scoreCache = new double[glyphs.Length, 10];
+            var scoreComputed = new bool[glyphs.Length, 10];
 
             int? bestNum = null;
             double bestScore = -1.0;
@@ -173,7 +193,12 @@ namespace Korvus.Casino
                 for (int i = 0; i < s.Length; i++)
                 {
                     int digit = s[i] - '0';
-                    double sc = NccShift(glyphs[i], _templates[digit]);
+                    if (!scoreComputed[i, digit])
+                    {
+                        scoreCache[i, digit] = NccShift(glyphs[i], digit);
+                        scoreComputed[i, digit] = true;
+                    }
+                    double sc = scoreCache[i, digit];
                     if (sc < minSc) minSc = sc;
                     sumSc += sc;
                 }
@@ -299,35 +324,36 @@ namespace Korvus.Casino
             return canvas;
         }
 
-        private static double Ncc(float[] a, float[] b)
+        private double NccAgainstTemplate(float[] a, int digit)
         {
-            double meanA = 0, meanB = 0;
-            for (int i = 0; i < TemplateSize; i++)
-            {
-                meanA += a[i];
-                meanB += b[i];
-            }
-            meanA /= TemplateSize;
-            meanB /= TemplateSize;
+            float[] b = _templates[digit];
+            double meanB = _templateMeans[digit];
+            double normB = _templateNorms[digit];
+            if (normB <= 1e-6)
+                return -1.0;
 
-            double dot = 0, normA = 0, normB = 0;
+            double meanA = 0;
+            for (int i = 0; i < TemplateSize; i++)
+                meanA += a[i];
+            meanA /= TemplateSize;
+
+            double dot = 0, normA = 0;
             for (int i = 0; i < TemplateSize; i++)
             {
                 double da = a[i] - meanA;
                 double db = b[i] - meanB;
                 dot += da * db;
                 normA += da * da;
-                normB += db * db;
             }
 
-            double denom = Math.Sqrt(normA) * Math.Sqrt(normB);
+            double denom = Math.Sqrt(normA) * normB;
             return denom > 1e-6 ? dot / denom : -1.0;
         }
 
-        private static double NccShift(float[] a, float[] b, int maxDx = 2, int maxDy = 1)
+        private double NccShift(float[] a, int digit, int maxDx = 2, int maxDy = 1)
         {
-            double best = Ncc(a, b);
-            float[] shifted = new float[TemplateSize];
+            double best = NccAgainstTemplate(a, digit);
+            float[] shifted = _shiftScratch;
 
             for (int dy = -maxDy; dy <= maxDy; dy++)
             {
@@ -352,7 +378,7 @@ namespace Korvus.Casino
                         }
                     }
 
-                    double sc = Ncc(shifted, b);
+                    double sc = NccAgainstTemplate(shifted, digit);
                     if (sc > best)
                         best = sc;
                 }

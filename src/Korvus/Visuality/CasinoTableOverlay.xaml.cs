@@ -12,14 +12,13 @@ namespace Korvus.Visuality
 {
     public partial class CasinoTableOverlay : Window
     {
-        private static readonly Brush ArrowFill = CreateFrozenBrush(Color.FromRgb(0x00, 0xF5, 0xB8));
-        private static readonly Brush ArrowStroke = CreateFrozenBrush(Color.FromRgb(0x0A, 0x14, 0x1A));
+        private static readonly Brush PinFill = CreateFrozenBrush(Color.FromRgb(0x2E, 0xE6, 0xB6));
+        private static readonly Brush PinStroke = CreateFrozenBrush(Color.FromRgb(0x0A, 0x14, 0x1A));
         private static readonly Brush OnnxBoxStroke = CreateFrozenBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
         private static readonly Brush OnnxLabelBg = CreateFrozenBrush(Color.FromArgb(0xCC, 0x0D, 0x10, 0x17));
-        private static readonly Brush AutoActiveDot = CreateFrozenBrush(Color.FromRgb(0xEF, 0x44, 0x44));
-        private static readonly Brush NormalDot = CreateFrozenBrush(Color.FromRgb(0x00, 0xF5, 0xB8));
 
         private bool _clickThroughApplied;
+        private string _lastRenderKey = string.Empty;
 
         public CasinoTableOverlay()
         {
@@ -97,60 +96,42 @@ namespace Korvus.Visuality
             if (Math.Abs(Width - dipW) > 0.5) Width = dipW;
             if (Math.Abs(Height - dipH) > 0.5) Height = dipH;
 
-            AutoDot.Fill = autoBetEnabled ? AutoActiveDot : NormalDot;
-            if (autoBetEnabled && realStats != null)
+            BadgeTitle.Text = CasinoDisplayText.Pretty(recommendation.Name);
+            BadgeCount.Text = recommendation.IsActionable
+                ? (recommendation.TableTargets.Count == 1 ? "1 casa" : $"{recommendation.TableTargets.Count} casas")
+                : string.Empty;
+            BadgeSubtitle.Text = CasinoDisplayText.Pretty(recommendation.TargetDescription);
+
+            AutoRow.Visibility = autoBetEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if (autoBetEnabled)
             {
-                string mult = realStats.CurrentParoliMultiplier > 1 ? $" • {realStats.CurrentParoliMultiplier}x" : "";
-                string realTag = realStats.BetsSettled > 0
-                    ? $" • Real {realStats.Hits}/{realStats.BetsSettled} ({(realStats.NetUnits >= 0 ? "+" : "")}{realStats.NetUnits}u)"
-                    : "";
-                BadgeTitle.Text = $"KORVUS CASSINO • AUTO ON{mult}{realTag}";
+                string mult = realStats is { CurrentParoliMultiplier: > 1 } ? $" {realStats.CurrentParoliMultiplier}x" : string.Empty;
+                string score = realStats is { BetsSettled: > 0 }
+                    ? $", {realStats.Hits} de {realStats.BetsSettled} acertos ({(realStats.NetUnits > 0 ? "+" : "")}{realStats.NetUnits} un.)"
+                    : string.Empty;
+                AutoText.Text = $"Auto-Aposta ligada{mult}{score}";
             }
-            else
-            {
-                BadgeTitle.Text = autoBetEnabled
-                    ? "KORVUS CASSINO • AUTO-APOSTA ATIVO"
-                    : $"KORVUS CASSINO • {recommendation.Name}";
-            }
-            BadgeSubtitle.Text = recommendation.IsActionable
-                ? $"Alvos ({recommendation.TableTargets.Count}): {recommendation.TargetDescription}"
-                : recommendation.TargetDescription;
+
+            string renderKey = BuildRenderKey(dipW, dipH, recommendation.TableTargets, onnxDetections);
+            if (string.Equals(renderKey, _lastRenderKey, StringComparison.Ordinal))
+                return;
+            _lastRenderKey = renderKey;
 
             OverlayCanvas.Children.Clear();
 
             double s = dipH / 1080.0;
-            double aw = Math.Max(6.5, 10.0 * s);
-            double sw = Math.Max(2.8, 3.8 * s);
-            double ah = Math.Max(8.5, 13.0 * s);
-            double sh = Math.Max(6.5, 9.0 * s);
-            double offY = 16.0 * s;
+            double radius = Math.Max(6.5, 11.0 * s);
+            double tail = Math.Max(6.5, 11.0 * s);
 
             foreach (string target in recommendation.TableTargets)
             {
                 if (!RouletteCore.TableCoordsNorm.TryGetValue(target, out var norm))
                     continue;
 
-                double cx = norm.X * dipW;
-                double cy = norm.Y * dipH - offY;
-
-                var arrow = new Polygon
-                {
-                    Fill = ArrowFill,
-                    Stroke = ArrowStroke,
-                    StrokeThickness = Math.Max(1.0, 1.5 * s),
-                    Opacity = 0.85,
-                    Points = new PointCollection
-                    {
-                        new Point(cx, cy),
-                        new Point(cx - aw, cy - ah),
-                        new Point(cx - sw, cy - ah),
-                        new Point(cx - sw, cy - ah - sh),
-                        new Point(cx + sw, cy - ah - sh),
-                        new Point(cx + sw, cy - ah),
-                        new Point(cx + aw, cy - ah)
-                    }
-                };
-                OverlayCanvas.Children.Add(arrow);
+                // A ponta para logo acima do número, sem cobri-lo; as casas 1 a 36 são mais altas que as demais.
+                bool isInnerNumber = target != "0" && int.TryParse(target, out _);
+                double offY = (isInnerNumber ? 46.0 : 26.0) * s;
+                AddTargetPin(norm.X * dipW, norm.Y * dipH - offY, radius, tail, Math.Max(1.0, 1.6 * s));
             }
 
             foreach (var det in onnxDetections)
@@ -190,6 +171,59 @@ namespace Korvus.Visuality
                 Canvas.SetTop(tag, Math.Max(0, by - 18));
                 OverlayCanvas.Children.Add(tag);
             }
+        }
+
+        // Marcador em gota: ponta em (tipX, tipY) e cabeça redonda com miolo escuro.
+        private void AddTargetPin(double tipX, double tipY, double radius, double tail, double stroke)
+        {
+            double centerY = tipY - tail - radius;
+            double side = radius * 0.86;
+            double shoulderY = centerY + radius * 0.5;
+
+            var figure = new PathFigure { StartPoint = new Point(tipX, tipY), IsClosed = true };
+            figure.Segments.Add(new LineSegment(new Point(tipX - side, shoulderY), true));
+            figure.Segments.Add(new ArcSegment(new Point(tipX + side, shoulderY), new Size(radius, radius), 0, true, SweepDirection.Clockwise, true));
+            var geometry = new PathGeometry(new[] { figure });
+            geometry.Freeze();
+
+            OverlayCanvas.Children.Add(new Path
+            {
+                Data = geometry,
+                Fill = PinFill,
+                Stroke = PinStroke,
+                StrokeThickness = stroke,
+                StrokeLineJoin = PenLineJoin.Round
+            });
+
+            double core = radius * 0.72;
+            var dot = new Ellipse { Width = core, Height = core, Fill = PinStroke };
+            Canvas.SetLeft(dot, tipX - core / 2.0);
+            Canvas.SetTop(dot, centerY - core / 2.0);
+            OverlayCanvas.Children.Add(dot);
+        }
+
+        private static string BuildRenderKey(
+            double dipW,
+            double dipH,
+            IReadOnlyList<string> targets,
+            IReadOnlyList<CasinoOnnxDetection> onnxDetections)
+        {
+            var sb = new System.Text.StringBuilder(128);
+            sb.Append((int)Math.Round(dipW)).Append('x').Append((int)Math.Round(dipH)).Append('|');
+            for (int i = 0; i < targets.Count; i++)
+                sb.Append(targets[i]).Append(',');
+            sb.Append('|');
+            for (int i = 0; i < onnxDetections.Count; i++)
+            {
+                var d = onnxDetections[i];
+                sb.Append(d.Label).Append(':')
+                  .Append((int)Math.Round(d.Confidence * 100)).Append('@')
+                  .Append((int)Math.Round(d.NormX * 1000)).Append(',')
+                  .Append((int)Math.Round(d.NormY * 1000)).Append(',')
+                  .Append((int)Math.Round(d.NormW * 1000)).Append(',')
+                  .Append((int)Math.Round(d.NormH * 1000)).Append(';');
+            }
+            return sb.ToString();
         }
     }
 }

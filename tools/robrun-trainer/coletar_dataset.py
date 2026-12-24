@@ -180,6 +180,25 @@ def crop_center(img: Image.Image, size: int) -> Image.Image:
     return cropped
 
 
+def compute_dhash64(img: Image.Image) -> int:
+    """Hash perceptual 64-bit (dHash 9x8) para ignorar frames quase idênticos no modo burst."""
+    gray = img.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+    arr = np.asarray(gray, dtype=np.int16)
+    diff = arr[:, :-1] > arr[:, 1:]
+    bits = diff.flatten()
+    h = 0
+    for i, b in enumerate(bits):
+        if b:
+            h |= 1 << i
+    return h
+
+
+def is_near_duplicate(candidate_hash: int, recent_hashes: list[int], max_hamming: int) -> bool:
+    if max_hamming < 0:
+        return False
+    return any((candidate_hash ^ prev).bit_count() <= max_hamming for prev in recent_hashes)
+
+
 class OptionalPrelabeler:
     """Usa KORVUS-V3.onnx para gerar rascunho de caixas (classe 0 = player) em positivos_pe/."""
 
@@ -189,25 +208,29 @@ class OptionalPrelabeler:
         self.session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
-        self.img_size = int(inp.shape[2]) if len(inp.shape) >= 4 else 320
+        dim_h = inp.shape[2] if len(inp.shape) >= 4 else None
+        self.img_size = int(dim_h) if isinstance(dim_h, int) and dim_h > 0 else 320
         self.min_conf = min_conf
 
-    def predict_yolo_lines(self, crop: Image.Image) -> list[str]:
+    def predict_yolo_lines(self, crop: Image.Image, default_class_id: int = 0) -> list[str]:
         resized = crop.resize((self.img_size, self.img_size), Image.Resampling.BILINEAR)
         arr = np.asarray(resized, dtype=np.float32) / 255.0
         nchw = np.transpose(arr, (2, 0, 1))[None, ...]
         out = self.session.run(None, {self.input_name: nchw})[0]
-        # Shape: (1, 5, N)
+        # Shape: (1, 4+C, N)
         preds = out[0]
         if preds.shape[0] < preds.shape[1]:
-            preds = preds.T  # (N, 5)
+            preds = preds.T  # (N, 4+C)
         boxes = []
         for row in preds:
             cx, cy, bw, bh = row[:4]
-            conf = float(np.max(row[4:]))
+            scores = row[4:]
+            best_cid = int(np.argmax(scores))
+            conf = float(scores[best_cid])
             if conf < self.min_conf or bw <= 4 or bh <= 6:
                 continue
-            boxes.append((conf, cx / self.img_size, cy / self.img_size, bw / self.img_size, bh / self.img_size))
+            cid = best_cid if scores.shape[0] > 1 else default_class_id
+            boxes.append((conf, cx / self.img_size, cy / self.img_size, bw / self.img_size, bh / self.img_size, cid))
         boxes.sort(key=lambda b: b[0], reverse=True)
         kept = []
         for b in boxes:
@@ -216,12 +239,12 @@ class OptionalPrelabeler:
                 if len(kept) >= 8:
                     break
         lines = []
-        for _, cx, cy, bw, bh in kept:
+        for _, cx, cy, bw, bh, cid in kept:
             cx = min(max(cx, 0.0), 1.0)
             cy = min(max(cy, 0.0), 1.0)
             bw = min(max(bw, 0.0), 1.0)
             bh = min(max(bh, 0.0), 1.0)
-            lines.append(f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
+            lines.append(f"{cid} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
         return lines
 
 
@@ -269,6 +292,9 @@ def save_sample(
     target_window: str,
     target_class: str,
     prelabeler: OptionalPrelabeler | None,
+    recent_hashes: list[int],
+    dedup_threshold: int,
+    is_burst: bool = False,
 ) -> bool:
     img = capture_window(target_window, target_class)
     if img is None:
@@ -277,6 +303,15 @@ def save_sample(
         return False
 
     crop = crop_center(img, size)
+    if dedup_threshold >= 0:
+        h = compute_dhash64(crop)
+        if is_burst and is_near_duplicate(h, recent_hashes, dedup_threshold):
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] [dedup] Frame repetido ignorado (dHash <= {dedup_threshold}).", flush=True)
+            return False
+        recent_hashes.append(h)
+        if len(recent_hashes) > 32:
+            del recent_hashes[0]
+
     folder = CATEGORIES[category]
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -292,12 +327,13 @@ def save_sample(
         lbl_path.write_text("", encoding="utf-8")
         extra = " (label vazio salvo)"
         beep(660, 70)
-    elif category == "pe" and prelabeler is not None:
-        lines = prelabeler.predict_yolo_lines(crop)
+    elif category in ("pe", "carro") and prelabeler is not None:
+        default_cid = 1 if category == "carro" else 0
+        lines = prelabeler.predict_yolo_lines(crop, default_class_id=default_cid)
         if lines:
             lbl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             extra = f" (pré-rotulado: {len(lines)} caixa(s))"
-        beep(980, 65)
+        beep(1180 if category == "carro" else 980, 65)
     else:
         beep(1180 if category == "carro" else 980, 65)
 
@@ -308,11 +344,13 @@ def save_sample(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Coletor de dataset para KORVUS-ROBRUN.onnx")
-    parser.add_argument("--size", type=int, default=416, help="Tamanho do recorte central (padrão: 416)")
+    parser.add_argument("--size", type=int, default=416, help="Tamanho do recorte central (320, 416 ou 480; padrão: 416)")
     parser.add_argument("--window", type=str, default="ROB RUN", help="Título da janela alvo")
     parser.add_argument("--window-class", type=str, default="UnityWndClass", help="Classe Win32 da janela")
     parser.add_argument("--interval", type=float, default=1.5, help="Intervalo (s) no modo burst F9")
-    parser.add_argument("--prelabel", action="store_true", help="Pré-rotular positivos_pe/ usando KORVUS-V3.onnx")
+    parser.add_argument("--prelabel", action="store_true", help="Pré-rotular positivos_pe/ e positivos_carro/ usando ONNX")
+    parser.add_argument("--model", type=Path, default=None, help="Modelo ONNX opcional para --prelabel (padrão: KORVUS-ROBRUN.onnx ou KORVUS-V3.onnx)")
+    parser.add_argument("--dedup-threshold", type=int, default=6, help="Distância Hamming dHash p/ ignorar duplicados no burst (-1 desliga; padrão: 6)")
     args = parser.parse_args()
 
     for folder in CATEGORIES.values():
@@ -320,12 +358,16 @@ def main() -> None:
 
     prelabeler = None
     if args.prelabel:
-        v3 = REPO_ROOT / "models" / "KORVUS-V3.onnx"
-        if v3.exists():
-            print(f"[info] Carregando pré-rotulador: {v3}")
-            prelabeler = OptionalPrelabeler(v3)
+        candidates = [args.model] if args.model else [
+            REPO_ROOT / "models" / "KORVUS-ROBRUN.onnx",
+            REPO_ROOT / "models" / "KORVUS-V3.onnx",
+        ]
+        chosen = next((p for p in candidates if p is not None and p.exists()), None)
+        if chosen is not None:
+            print(f"[info] Carregando pré-rotulador: {chosen}")
+            prelabeler = OptionalPrelabeler(chosen)
         else:
-            print(f"[aviso] {v3} não encontrado; continuando sem pré-rotulagem.")
+            print("[aviso] Nenhum modelo ONNX encontrado para --prelabel; continuando sem pré-rotulagem.")
 
     print("====================================================")
     print(f" COLETOR KORVUS-ROBRUN ({args.size}x{args.size}) — Janela: {args.window}")
@@ -333,12 +375,13 @@ def main() -> None:
     print("  F6  -> Capturar JOGADOR A PÉ         (positivos_pe/)")
     print("  F7  -> Capturar JOGADOR NO CARRO     (positivos_carro/)")
     print("  F8  -> Capturar HARD NEGATIVE        (negativos/: animal, estátua, carro vazio)")
-    print(f"  F9  -> Ligar/Desligar Burst ({args.interval:.1f}s na última categoria escolhida)")
+    print(f"  F9  -> Ligar/Desligar Burst ({args.interval:.1f}s na última categoria escolhida, dedup dHash<={args.dedup_threshold})")
     print("  F10 -> Encerrar e mostrar resumo")
     print("====================================================")
     print_summary()
 
     prev_down = {k: False for k in (VK_F6, VK_F7, VK_F8, VK_F9, VK_F10)}
+    recent_hashes: list[int] = []
     burst_enabled = False
     active_category = "pe"
     last_burst = 0.0
@@ -358,15 +401,15 @@ def main() -> None:
 
             if pressed_once(VK_F6):
                 active_category = "pe"
-                save_sample("pe", args.size, args.window, args.window_class, prelabeler)
+                save_sample("pe", args.size, args.window, args.window_class, prelabeler, recent_hashes, args.dedup_threshold, is_burst=False)
 
             if pressed_once(VK_F7):
                 active_category = "carro"
-                save_sample("carro", args.size, args.window, args.window_class, prelabeler)
+                save_sample("carro", args.size, args.window, args.window_class, prelabeler, recent_hashes, args.dedup_threshold, is_burst=False)
 
             if pressed_once(VK_F8):
                 active_category = "negativo"
-                save_sample("negativo", args.size, args.window, args.window_class, prelabeler)
+                save_sample("negativo", args.size, args.window, args.window_class, prelabeler, recent_hashes, args.dedup_threshold, is_burst=False)
 
             if pressed_once(VK_F9):
                 burst_enabled = not burst_enabled
@@ -377,7 +420,7 @@ def main() -> None:
 
             if burst_enabled and (time.time() - last_burst) >= args.interval:
                 last_burst = time.time()
-                save_sample(active_category, args.size, args.window, args.window_class, prelabeler)
+                save_sample(active_category, args.size, args.window, args.window_class, prelabeler, recent_hashes, args.dedup_threshold, is_burst=True)
 
             time.sleep(0.03)
     except KeyboardInterrupt:

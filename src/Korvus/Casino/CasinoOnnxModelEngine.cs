@@ -30,10 +30,22 @@ namespace Korvus.Casino
 
     internal sealed class CasinoOnnxModelEngine : IDisposable
     {
+        private static readonly float[] ByteToFloatLut = CreateByteToFloatLut();
+
         private readonly object _sync = new();
         private OnnxModelLoadResult? _loaded;
         private CasinoOnnxModelInfo? _info;
         private float[]? _inputBuffer;
+        private DenseTensor<float>? _inputTensor;
+        private NamedOnnxValue[]? _reusableInputs;
+
+        private static float[] CreateByteToFloatLut()
+        {
+            var lut = new float[256];
+            for (int i = 0; i < 256; i++)
+                lut[i] = i / 255f;
+            return lut;
+        }
 
         public CasinoOnnxModelInfo? CurrentModel
         {
@@ -105,14 +117,27 @@ namespace Korvus.Casino
                     string inputName = inputEntry.Key;
                     int[] inDims = inputEntry.Value.Dimensions;
                     int inH = inDims.Length >= 4 && inDims[2] > 0 ? inDims[2] : 640;
-                    int inW = inDims.Length >= 4 && inDims[3] > 0 ? inDims[3] : inH;
+                    int inW = inDims.Length >= 4 && inDims[3] > 0 ? inDims[3] : 640;
 
                     var outEntry = result.Session.OutputMetadata.First();
                     int[] outDims = outEntry.Value.Dimensions;
                     bool isClassification = outDims.Length == 2;
-                    int classCount = isClassification
-                        ? (outDims[1] > 0 ? outDims[1] : 37)
-                        : (outDims.Length >= 3 && outDims[1] > 4 ? outDims[1] - 4 : 37);
+                    int classCount;
+                    if (isClassification)
+                    {
+                        classCount = outDims[1] > 0 ? outDims[1] : 37;
+                    }
+                    else if (outDims.Length >= 3)
+                    {
+                        int dim1 = outDims[1];
+                        int dim2 = outDims[2];
+                        int channels = (dim1 > 0 && dim2 > 0) ? Math.Min(dim1, dim2) : Math.Max(dim1, dim2);
+                        classCount = channels > 4 ? channels - 4 : 37;
+                    }
+                    else
+                    {
+                        classCount = 37;
+                    }
 
                     var customMeta = result.Session.ModelMetadata.CustomMetadataMap;
                     var classNames = ParseClassNames(customMeta);
@@ -123,6 +148,8 @@ namespace Korvus.Casino
 
                     _loaded = result;
                     _inputBuffer = new float[3 * inH * inW];
+                    _inputTensor = new DenseTensor<float>(_inputBuffer, new[] { 1, 3, inH, inW });
+                    _reusableInputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, _inputTensor) };
                     _info = new CasinoOnnxModelInfo(
                         Path.GetFileName(fullPath),
                         inputName,
@@ -164,6 +191,8 @@ namespace Korvus.Casino
             _loaded = null;
             _info = null;
             _inputBuffer = null;
+            _inputTensor = null;
+            _reusableInputs = null;
         }
 
         public (RouletteDetectionResult? RouletteSpin, List<CasinoOnnxDetection> Detections) RunInference(
@@ -172,7 +201,7 @@ namespace Korvus.Casino
         {
             lock (_sync)
             {
-                if (_loaded == null || _info == null || _inputBuffer == null)
+                if (_loaded == null || _info == null || _inputBuffer == null || _reusableInputs == null)
                     return (null, new List<CasinoOnnxDetection>());
 
                 var info = _info;
@@ -189,52 +218,22 @@ namespace Korvus.Casino
                     srcH = Math.Max(1, ry1 - ry0);
                 }
 
-                // Bilinear resize BGRA source region into NCHW RGB [0..1]
-                int planeSize = inW * inH;
-                int srcStride = frame.Width * 4;
-
-                for (int y = 0; y < inH; y++)
+                if (!ResizeBgraRegionToChwFloat(
+                    frame.BgraPixels,
+                    frame.Width,
+                    frame.Height,
+                    srcX0,
+                    srcY0,
+                    srcW,
+                    srcH,
+                    _inputBuffer,
+                    inW,
+                    inH))
                 {
-                    double fy = (y + 0.5) * srcH / inH - 0.5;
-                    int y0 = srcY0 + Math.Clamp((int)Math.Floor(fy), 0, srcH - 1);
-                    int y1 = srcY0 + Math.Clamp(y0 - srcY0 + 1, 0, srcH - 1);
-                    double wy = Math.Clamp(fy - Math.Floor(fy), 0.0, 1.0);
-                    int row0 = y0 * srcStride;
-                    int row1 = y1 * srcStride;
-                    int dstRow = y * inW;
-
-                    for (int x = 0; x < inW; x++)
-                    {
-                        double fx = (x + 0.5) * srcW / inW - 0.5;
-                        int x0 = srcX0 + Math.Clamp((int)Math.Floor(fx), 0, srcW - 1);
-                        int x1 = srcX0 + Math.Clamp(x0 - srcX0 + 1, 0, srcW - 1);
-                        double wx = Math.Clamp(fx - Math.Floor(fx), 0.0, 1.0);
-
-                        int i00 = row0 + x0 * 4;
-                        int i01 = row0 + x1 * 4;
-                        int i10 = row1 + x0 * 4;
-                        int i11 = row1 + x1 * 4;
-
-                        double w00 = (1.0 - wx) * (1.0 - wy);
-                        double w01 = wx * (1.0 - wy);
-                        double w10 = (1.0 - wx) * wy;
-                        double w11 = wx * wy;
-
-                        float b = (float)((frame.BgraPixels[i00] * w00 + frame.BgraPixels[i01] * w01 + frame.BgraPixels[i10] * w10 + frame.BgraPixels[i11] * w11) / 255.0);
-                        float g = (float)((frame.BgraPixels[i00 + 1] * w00 + frame.BgraPixels[i01 + 1] * w01 + frame.BgraPixels[i10 + 1] * w10 + frame.BgraPixels[i11 + 1] * w11) / 255.0);
-                        float r = (float)((frame.BgraPixels[i00 + 2] * w00 + frame.BgraPixels[i01 + 2] * w01 + frame.BgraPixels[i10 + 2] * w10 + frame.BgraPixels[i11 + 2] * w11) / 255.0);
-
-                        int di = dstRow + x;
-                        _inputBuffer[di] = r;
-                        _inputBuffer[planeSize + di] = g;
-                        _inputBuffer[2 * planeSize + di] = b;
-                    }
+                    return (null, new List<CasinoOnnxDetection>());
                 }
 
-                var tensor = new DenseTensor<float>(_inputBuffer, new[] { 1, 3, inH, inW });
-                var inputs = new[] { NamedOnnxValue.CreateFromTensor(info.InputName, tensor) };
-
-                using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs = _loaded.Session.Run(inputs);
+                using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs = _loaded.Session.Run(_reusableInputs);
                 var firstOut = outputs.FirstOrDefault();
                 if (firstOut == null)
                     return (null, new List<CasinoOnnxDetection>());
@@ -243,6 +242,23 @@ namespace Korvus.Casino
                 var detections = info.IsClassification
                     ? DecodeClassification(outTensor, info, minConfidence)
                     : DecodeYoloV8(outTensor, info, minConfidence);
+
+                if (info.UseDiamondRoi && detections.Count > 0 && frame.Width > 0 && frame.Height > 0)
+                {
+                    double invW = 1.0 / frame.Width;
+                    double invH = 1.0 / frame.Height;
+                    for (int i = 0; i < detections.Count; i++)
+                    {
+                        var d = detections[i];
+                        detections[i] = d with
+                        {
+                            NormX = (srcX0 + d.NormX * srcW) * invW,
+                            NormY = (srcY0 + d.NormY * srcH) * invH,
+                            NormW = (d.NormW * srcW) * invW,
+                            NormH = (d.NormH * srcH) * invH
+                        };
+                    }
+                }
 
                 RouletteDetectionResult? spin = null;
                 var bestNumeric = detections
@@ -265,6 +281,99 @@ namespace Korvus.Casino
             }
         }
 
+        internal static unsafe bool ResizeBgraRegionToChwFloat(
+            byte[] srcBgra,
+            int srcFrameWidth,
+            int srcFrameHeight,
+            int srcX0,
+            int srcY0,
+            int srcW,
+            int srcH,
+            float[] dst,
+            int dstW,
+            int dstH)
+        {
+            if (srcFrameWidth <= 0 || srcFrameHeight <= 0 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0)
+                return false;
+
+            int srcStride = srcFrameWidth * 4;
+            int requiredSrcBytes = srcFrameHeight * srcStride;
+            int planeSize = dstW * dstH;
+            if (srcBgra.Length < requiredSrcBytes || dst.Length < planeSize * 3)
+                return false;
+
+            int clampedX0 = Math.Clamp(srcX0, 0, srcFrameWidth - 1);
+            int clampedY0 = Math.Clamp(srcY0, 0, srcFrameHeight - 1);
+            int effW = Math.Clamp(srcW, 1, srcFrameWidth - clampedX0);
+            int effH = Math.Clamp(srcH, 1, srcFrameHeight - clampedY0);
+
+            float scaleX = (float)effW / dstW;
+            float scaleY = (float)effH / dstH;
+            int maxLocalX = effW - 1;
+            int maxLocalY = effH - 1;
+
+            Span<int> x0s = dstW <= 640 ? stackalloc int[dstW] : new int[dstW];
+            Span<int> x1s = dstW <= 640 ? stackalloc int[dstW] : new int[dstW];
+            Span<float> wxs = dstW <= 640 ? stackalloc float[dstW] : new float[dstW];
+
+            for (int x = 0; x < dstW; x++)
+            {
+                float fx = Math.Clamp(((x + 0.5f) * scaleX) - 0.5f, 0f, maxLocalX);
+                int lx0 = (int)fx;
+                int lx1 = Math.Min(lx0 + 1, maxLocalX);
+                x0s[x] = (clampedX0 + lx0) * 4;
+                x1s[x] = (clampedX0 + lx1) * 4;
+                wxs[x] = fx - lx0;
+            }
+
+            fixed (byte* srcPtr = srcBgra)
+            fixed (float* dstPtr = dst)
+            fixed (float* lut = ByteToFloatLut)
+            {
+                float* rPtr = dstPtr;
+                float* gPtr = dstPtr + planeSize;
+                float* bPtr = dstPtr + (planeSize * 2);
+
+                for (int y = 0; y < dstH; y++)
+                {
+                    float fy = Math.Clamp(((y + 0.5f) * scaleY) - 0.5f, 0f, maxLocalY);
+                    int ly0 = (int)fy;
+                    int ly1 = Math.Min(ly0 + 1, maxLocalY);
+                    float wy = fy - ly0;
+                    float iwy = 1f - wy;
+
+                    byte* row0 = srcPtr + (long)(clampedY0 + ly0) * srcStride;
+                    byte* row1 = srcPtr + (long)(clampedY0 + ly1) * srcStride;
+                    int dstRow = y * dstW;
+
+                    for (int x = 0; x < dstW; x++)
+                    {
+                        int ox0 = x0s[x];
+                        int ox1 = x1s[x];
+                        float wx = wxs[x];
+                        float iwx = 1f - wx;
+
+                        float w00 = iwx * iwy;
+                        float w01 = wx * iwy;
+                        float w10 = iwx * wy;
+                        float w11 = wx * wy;
+
+                        byte* p00 = row0 + ox0;
+                        byte* p01 = row0 + ox1;
+                        byte* p10 = row1 + ox0;
+                        byte* p11 = row1 + ox1;
+
+                        int di = dstRow + x;
+                        bPtr[di] = (lut[p00[0]] * w00) + (lut[p01[0]] * w01) + (lut[p10[0]] * w10) + (lut[p11[0]] * w11);
+                        gPtr[di] = (lut[p00[1]] * w00) + (lut[p01[1]] * w01) + (lut[p10[1]] * w10) + (lut[p11[1]] * w11);
+                        rPtr[di] = (lut[p00[2]] * w00) + (lut[p01[2]] * w01) + (lut[p10[2]] * w10) + (lut[p11[2]] * w11);
+                    }
+                }
+            }
+
+            return true;
+        }
+
         private static List<CasinoOnnxDetection> DecodeClassification(
             Tensor<float> output, CasinoOnnxModelInfo info, double minConfidence)
         {
@@ -277,6 +386,8 @@ namespace Korvus.Casino
             for (int i = 0; i < count; i++)
             {
                 float v = output.Dimensions.Length >= 2 ? output[0, i] : output.GetValue(i);
+                if (float.IsNaN(v) || float.IsInfinity(v))
+                    return new List<CasinoOnnxDetection>();
                 if (v < 0f || v > 1.001f) looksLikeLogits = true;
                 sum += v;
                 if (v > bestVal)
@@ -301,7 +412,7 @@ namespace Korvus.Casino
                 conf = 1.0 / Math.Max(1e-9, expSum);
             }
 
-            if (conf < minConfidence)
+            if (double.IsNaN(conf) || double.IsInfinity(conf) || conf < minConfidence)
                 return new List<CasinoOnnxDetection>();
 
             string label = info.ClassNames.TryGetValue(bestIdx, out string? name)

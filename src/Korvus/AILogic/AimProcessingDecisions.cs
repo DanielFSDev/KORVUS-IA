@@ -4,30 +4,168 @@ namespace Korvus.AILogic
 {
     internal static class AimProcessingDecisions
     {
-
         internal static bool ShouldProcessFrame(
             bool aimAssist,
             bool showDetectedPlayer,
-            bool autoTrigger) =>
+            bool autoTrigger,
+            bool sprayMode = false) =>
             aimAssist ||
             showDetectedPlayer ||
-            autoTrigger;
+            autoTrigger ||
+            sprayMode;
 
         internal static bool ShouldAttemptAutoTrigger(
             bool autoTrigger,
+            bool sprayMode,
             bool aimKeyHeld,
             bool secondAimKeyHeld,
             bool constantAiTracking) =>
-            autoTrigger &&
+            (autoTrigger || sprayMode) &&
             (constantAiTracking || aimKeyHeld || secondAimKeyHeld);
 
         internal static bool ShouldKeepSprayActive(
-            bool autoTrigger,
+            bool sprayMode,
             bool aimKeyHeld,
             bool secondAimKeyHeld,
             bool constantAiTracking) =>
-            autoTrigger &&
+            sprayMode &&
             (constantAiTracking || aimKeyHeld || secondAimKeyHeld);
+
+        internal static bool ShouldHoldSprayThroughMiss(
+            bool sprayMode,
+            bool isButtonDown,
+            bool aimKeyHeld,
+            bool secondAimKeyHeld,
+            bool constantAiTracking,
+            double msSinceLastRealTarget,
+            double sprayHoldGraceMs) =>
+            sprayMode &&
+            isButtonDown &&
+            sprayHoldGraceMs > 0.0 &&
+            msSinceLastRealTarget <= sprayHoldGraceMs &&
+            (constantAiTracking || aimKeyHeld || secondAimKeyHeld);
+
+        internal static bool IsWithinSprayGate(
+            RectangleF detectionBox,
+            float aimX,
+            float aimY,
+            float toleranceBoxMultiplier)
+        {
+            if (detectionBox.Width <= 0f || detectionBox.Height <= 0f)
+                return false;
+
+            float tol = MathF.Max(0.15f, toleranceBoxMultiplier);
+            float centerX = detectionBox.Left + (detectionBox.Width * 0.5f);
+            float centerY = detectionBox.Top + (detectionBox.Height * 0.5f);
+
+            float maxDx = detectionBox.Width * tol;
+            float maxDy = detectionBox.Height * tol;
+
+            return MathF.Abs(aimX - centerX) <= maxDx &&
+                   MathF.Abs(aimY - centerY) <= maxDy;
+        }
+
+        internal static float CalculateHeadToChestYRatio(
+            float baseYRatio,
+            double activeSprayDurationMs,
+            bool headToChestEnabled,
+            double startDropMs = 160.0,
+            double fullDropMs = 420.0,
+            float chestTargetRatio = 0.42f)
+        {
+            if (!headToChestEnabled || activeSprayDurationMs <= startDropMs || baseYRatio >= chestTargetRatio)
+                return baseYRatio;
+
+            double span = Math.Max(1.0, fullDropMs - startDropMs);
+            float t = (float)Math.Clamp((activeSprayDurationMs - startDropMs) / span, 0.0, 1.0);
+            float smooth = t * t * (3f - (2f * t));
+            return baseYRatio + ((chestTargetRatio - baseYRatio) * smooth);
+        }
+
+        internal readonly record struct AdaptiveCombatAdjustments(
+            float EffectiveYRatio,
+            double DeadzoneScale,
+            double SensitivityScale,
+            string BandLabel);
+
+        internal static AdaptiveCombatAdjustments ComputeAdaptiveCombat(
+            bool adaptiveEnabled,
+            float targetBoxHeightPx,
+            int imageSize,
+            float baseYRatio)
+        {
+            if (!adaptiveEnabled || targetBoxHeightPx <= 0f || imageSize <= 0)
+                return new AdaptiveCombatAdjustments(baseYRatio, 1.0, 1.0, "Padrão");
+
+            // Normalize relative to 320px reference crop so thresholds stay consistent across models.
+            float heightRatio = targetBoxHeightPx / imageSize;
+
+            // Long range (< 70px on 320 crop): aim slightly lower onto upper chest/neck, tighter deadzone, steadier sens.
+            if (heightRatio < 0.22f)
+            {
+                float safeY = baseYRatio < 0.28f ? 0.28f : baseYRatio;
+                return new AdaptiveCombatAdjustments(safeY, DeadzoneScale: 0.70, SensitivityScale: 0.88, BandLabel: "Longe");
+            }
+
+            // Point-blank / colado (>= 192px on 320 crop): aggressive tracking for fast close strafes.
+            if (heightRatio >= 0.60f)
+            {
+                return new AdaptiveCombatAdjustments(baseYRatio, DeadzoneScale: 0.70, SensitivityScale: 1.38, BandLabel: "Colado");
+            }
+
+            // Close range (>= 135px on 320 crop): snappier tracking for fast strafers, keep head ratio.
+            if (heightRatio >= 0.42f)
+            {
+                return new AdaptiveCombatAdjustments(baseYRatio, DeadzoneScale: 1.0, SensitivityScale: 1.18, BandLabel: "Perto");
+            }
+
+            return new AdaptiveCombatAdjustments(baseYRatio, DeadzoneScale: 1.0, SensitivityScale: 1.0, BandLabel: "Médio");
+        }
+
+        /// <summary>
+        /// Compensates vertical aim ratio when a point-blank enemy's bounding box is clipped
+        /// at the top or bottom edge of the capture crop.
+        /// </summary>
+        internal static float AdjustYRatioForClippedCloseTarget(
+            float yRatio,
+            RectangleF rect,
+            int imageSize,
+            bool isWideCrop = false)
+        {
+            // Wide-crop detections were seen unclipped inside the 1.85x crop and unscaled back into 320px coords;
+            // negative Y or Bottom > imageSize means the full head/legs were visible, not cut off.
+            if (isWideCrop || imageSize <= 0 || rect.Height < imageSize * 0.45f)
+                return yRatio;
+
+            bool clippedTop = rect.Y <= 4f;
+            bool clippedBottom = rect.Bottom >= imageSize - 4f;
+
+            // Head partially above crop: keep aim safely on upper chest instead of top edge.
+            if (clippedTop && !clippedBottom)
+                return Math.Clamp(yRatio, 0.28f, 0.48f);
+
+            // Legs cut off below crop (box only shows head + upper torso): prevent aiming too low at waist/stomach.
+            if (clippedBottom && !clippedTop && rect.Y > 8f)
+                return Math.Clamp(yRatio, 0.16f, 0.34f);
+
+            // Fills full height top-to-bottom: stay in upper-mid chest/neck zone.
+            if (clippedTop && clippedBottom)
+                return Math.Clamp(yRatio, 0.25f, 0.42f);
+
+            return yRatio;
+        }
+
+        internal static bool ShouldUseAutoBurst(
+            bool autoBurstEnabled,
+            float targetBoxHeightPx,
+            int imageSize)
+        {
+            if (!autoBurstEnabled || targetBoxHeightPx <= 0f || imageSize <= 0)
+                return false;
+
+            // < ~75px height on 320 crop -> distant target -> controlled bursts instead of continuous spray.
+            return (targetBoxHeightPx / imageSize) < 0.235f;
+        }
 
         internal static Prediction UnscaleWideCropPrediction(
             Prediction widePred,
@@ -85,6 +223,30 @@ namespace Korvus.AILogic
             // Up to ~120px distance equivalent bonus for a close/point-blank enemy.
             double threatBonus = heightRatio * imageSize * 0.38;
             return distPx - threatBonus;
+        }
+
+        /// <summary>
+        /// Velocity-adaptive smoothing multiplier for aim response:
+        /// - Stationary/slow targets (< 60 px/s) -> 0.78x steadier lock (no jitter).
+        /// - Fast sprinting/strafing targets (> 260 px/s) -> up to 1.18x snappier tracking.
+        /// </summary>
+        internal static double ComputeVelocitySmoothingScale(
+            bool adaptiveEnabled,
+            double targetVelocityPxPerSec,
+            double distancePx)
+        {
+            if (!adaptiveEnabled)
+                return 1.0;
+
+            double speed = Math.Max(0.0, targetVelocityPxPerSec);
+            if (speed <= 60.0)
+                return distancePx <= 24.0 ? 0.78 : 0.88;
+
+            if (speed >= 280.0)
+                return 1.18;
+
+            double t = (speed - 60.0) / 220.0;
+            return 0.88 + (0.30 * t);
         }
 
         internal static bool ShouldAllowRedReticleOnlyAim(

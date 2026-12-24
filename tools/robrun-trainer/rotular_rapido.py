@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
 RAW_DIR = SCRIPT_DIR / "dataset" / "raw"
 
 CLASSES = {
@@ -64,6 +65,14 @@ def save_labels(txt_path: Path, boxes: list[tuple[int, float, float, float, floa
     txt_path.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
 
 
+def resolve_label_path(img_path: Path) -> Path:
+    if img_path.parent.name.lower() == "diagnostics":
+        lbl_dir = img_path.parent / "labels"
+        lbl_dir.mkdir(parents=True, exist_ok=True)
+        return lbl_dir / f"{img_path.stem}.txt"
+    return img_path.with_suffix(".txt")
+
+
 def collect_target_images(mode: str, only_unlabeled: bool) -> list[Path]:
     folders = []
     if mode in ("all", "pe"):
@@ -72,6 +81,9 @@ def collect_target_images(mode: str, only_unlabeled: bool) -> list[Path]:
         folders.append(RAW_DIR / "positivos_carro")
     if mode == "negativos":
         folders.append(RAW_DIR / "negativos")
+    if mode == "diagnostics":
+        for cfg in ("Release", "Debug"):
+            folders.append(REPO_ROOT / "src" / "Korvus" / "bin" / cfg / "net8.0-windows" / "bin" / "diagnostics")
 
     imgs: list[Path] = []
     for folder in folders:
@@ -80,7 +92,7 @@ def collect_target_images(mode: str, only_unlabeled: bool) -> list[Path]:
         for p in sorted(folder.iterdir()):
             if p.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
                 continue
-            if only_unlabeled and p.with_suffix(".txt").exists():
+            if only_unlabeled and resolve_label_path(p).exists():
                 continue
             imgs.append(p)
     return imgs
@@ -88,7 +100,7 @@ def collect_target_images(mode: str, only_unlabeled: bool) -> list[Path]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Rotulador rápido offline para KORVUS-ROBRUN")
-    parser.add_argument("--pasta", choices=["all", "pe", "carro", "negativos"], default="all")
+    parser.add_argument("--pasta", choices=["all", "pe", "carro", "negativos", "diagnostics"], default="all")
     parser.add_argument("--somente-novas", action="store_true", help="Pula imagens que já possuem .txt")
     parser.add_argument("--zoom", type=float, default=2.0, help="Fator de zoom na janela (padrão: 2.0)")
     args = parser.parse_args()
@@ -136,7 +148,7 @@ def main() -> None:
 
     while 0 <= idx < len(images):
         img_path = images[idx]
-        txt_path = img_path.with_suffix(".txt")
+        txt_path = resolve_label_path(img_path)
         if img_path.parent.name == "positivos_carro" and active_cls == 0 and not txt_path.exists():
             active_cls = 1  # Facilita ao rotular pasta de carros
 

@@ -200,7 +200,94 @@ namespace Korvus.Controls
                 }, tooltip: "How sure the AI must be before targeting. Higher = fewer false detections but may miss targets.")
                 .AddKeyChanger("Emergency Stop Keybind", k => uiManager.C_EmergencyKeybind = k,
                     tooltip: "Press this key to immediately stop all aim assist functions.")
+                .AddToggle("Auto-Capture Red Reticle Miss", t => uiManager.T_AutoCaptureRedMiss = t,
+                    tooltip: "Automatically saves a diagnostic frame whenever the red enemy reticle stays active for 150ms+ with zero YOLO detections (5s cooldown).")
+                .AddToggle("Deduplicate Captured Frames", t => uiManager.T_DeduplicateCapturedFrames = t,
+                    tooltip: "Uses a 64-bit perceptual hash (dHash) to skip saving visually identical frames during gameplay.")
+                .AddSlider("Capture Disk Quota (MB)", "MB", 50, 25, 0, 2000, s =>
+                {
+                    uiManager.S_CaptureDiskQuotaMb = s;
+                    s.SetValueFormatter(v => v <= 0 ? "Ilim." : $"{v:F0} MB");
+                }, tooltip: "Maximum disk space (MB) for bin/images and bin/diagnostics; deletes oldest pairs automatically (0 = unlimited).")
+                .AddButton("Quick YOLO Labeler", b =>
+                {
+                    uiManager.B_OpenQuickLabeler = b;
+                    b.Reader.Click += (_, _) =>
+                    {
+                        var win = new Korvus.Visuality.QuickLabelerWindow { Owner = _mainWindow };
+                        win.ShowDialog();
+                    };
+                }, tooltip: "Opens the built-in YOLO labeler to box saved miss frames and export directly to tools/robrun-trainer/dataset/raw.")
+                .AddButton("Red Reticle Miss Report", b =>
+                {
+                    uiManager.B_RedReticleMissReport = b;
+                    b.Reader.Click += (_, _) =>
+                    {
+                        RedReticleMissTracker.Shared.Flush();
+                        string report = RedReticleMissTracker.Shared.FormatReport();
+                        MessageBox.Show(report, "KORVUS IA • Taxa de Falhas na Mira Vermelha", MessageBoxButton.OK, MessageBoxImage.Information);
+                    };
+                }, tooltip: "Shows per-model statistics of how often the red enemy reticle appeared with zero YOLO detections.")
+                .AddButton("Compare Models A/B", b =>
+                {
+                    uiManager.B_CompareModelsAb = b;
+                    b.Reader.Click += async (_, _) => await RunCompareModelsAbAsync(b);
+                }, tooltip: "Runs all local ONNX models side-by-side on saved frames (bin/diagnostics and bin/images) and compares detection rate, confidence, and latency.")
                 .AddSeparator();
+        }
+
+        private async Task RunCompareModelsAbAsync(APButton button)
+        {
+            button.IsEnabled = false;
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                var models = ModelAbComparator.CollectModelPaths(baseDir);
+                if (models.Count == 0)
+                {
+                    LogManager.Log(LogLevel.Warning, "Nenhum arquivo .onnx encontrado em bin/models.", true, 4000);
+                    return;
+                }
+
+                var images = ModelAbComparator.CollectBenchmarkImagePaths(baseDir, maxImages: 40);
+                if (images.Count == 0)
+                {
+                    LogManager.Log(LogLevel.Warning, "Nenhuma imagem salva em bin/diagnostics ou bin/images. Pressione F11 em jogo ou ative Auto-Salvar Falhas primeiro.", true, 5500);
+                    return;
+                }
+
+                LogManager.Log(LogLevel.Info, $"Comparando {models.Count} modelo(s) em {images.Count} frame(s)...", true, 2500);
+
+                AIManager.ExternalAbBenchmarkPause = true;
+                await Task.Delay(50);
+                float minConf = AimSettings.MinimumConfidence;
+                bool smartFilter = AimSettings.SmartTargetFilter;
+                int dynamicSize = AimSettings.ImageSize;
+                var results = await ModelAbComparator.CompareModelsAsync(models, images, minConf, smartFilter, dynamicSize);
+                string report = ModelAbComparator.FormatReport(results, minConf);
+
+                try
+                {
+                    string diagDir = System.IO.Path.Combine(baseDir, "bin", "diagnostics");
+                    System.IO.Directory.CreateDirectory(diagDir);
+                    string outPath = System.IO.Path.Combine(diagDir, $"ab_benchmark_{DateTime.Now:yyyyMMdd_HHmmss}.txt");
+                    System.IO.File.WriteAllText(outPath, report, System.Text.Encoding.UTF8);
+                }
+                catch
+                {
+                }
+
+                MessageBox.Show(report, "KORVUS IA • Comparação A/B de Modelos", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                LogManager.Log(LogLevel.Error, $"Erro na comparação A/B: {ex.Message}", true, 5000);
+            }
+            finally
+            {
+                AIManager.ExternalAbBenchmarkPause = false;
+                button.IsEnabled = true;
+            }
         }
 
         private void LoadSettingsConfig()
@@ -214,6 +301,8 @@ namespace Korvus.Controls
                     uiManager.AT_SettingsMenu = t;
                     t.Minimize.Click += (s, e) => TogglePanel("Settings Menu", SettingsConfigPanel);
                 })
+                .AddToggle("Low Power When Unfocused", t => uiManager.T_LowPowerWhenUnfocused = t,
+                    tooltip: "Automatically pauses AI capture and inference when you Alt+Tab out of ROB RUN to save GPU/CPU.")
                 .AddToggle("Mouse Background Effect", t => uiManager.T_MouseBackgroundEffect = t,
                     tooltip: "Show a visual effect on the UI when moving your mouse.")
                 .AddSeparator();
@@ -288,11 +377,17 @@ namespace Korvus.Controls
 
         private void OnDisplayChanged(object? sender, DisplayChangedEventArgs e)
         {
-            Application.Current.Dispatcher.BeginInvoke(() =>
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null) return;
+            dispatcher.BeginInvoke(() =>
             {
                 try
                 {
-                    LogManager.Log(LogLevel.Info, $"AI focus switched to Display {e.DisplayIndex + 1} ({e.Bounds.Width}x{e.Bounds.Height})", true);
+                    string modeSuffix = e.DisplayInfo?.IsStretched == true
+                        ? " (Tela Esticada)"
+                        : (e.DisplayInfo?.IsUltrawide == true ? " (Ultrawide)" : string.Empty);
+                    LogManager.Log(LogLevel.Info,
+                        $"Monitor {e.DisplayIndex + 1} atualizado: {e.Bounds.Width:0}x{e.Bounds.Height:0}{modeSuffix}", true);
                     UpdateDisplayRelatedSettings(e);
                 }
                 catch (Exception ex)
@@ -333,7 +428,11 @@ namespace Korvus.Controls
 
         private void OnClassesChanged(Dictionary<int, string> classes)
         {
-            Application.Current.Dispatcher.Invoke(() =>
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is not { HasShutdownStarted: false, HasShutdownFinished: false })
+                return;
+
+            dispatcher.BeginInvoke(() =>
             {
                 if (_mainWindow?.uiManager.D_TargetClass != null)
                 {
@@ -344,7 +443,11 @@ namespace Korvus.Controls
 
         private void OnDynamicModelStatusChanged(bool isDynamic)
         {
-            Application.Current.Dispatcher.Invoke(() =>
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is not { HasShutdownStarted: false, HasShutdownFinished: false })
+                return;
+
+            dispatcher.BeginInvoke(() =>
             {
                 UpdateDynamicModelDropdownsVisibility(isDynamic);
             });
@@ -407,6 +510,7 @@ namespace Korvus.Controls
         {
             DisplayManager.DisplayChanged -= OnDisplayChanged;
             AIManager.ClassesUpdated -= OnClassesChanged;
+            AIManager.DynamicModelStatusChanged -= OnDynamicModelStatusChanged;
             _mainWindow?.uiManager.DisplaySelector?.Dispose();
 
             SaveMinimizeStatesToGlobal();

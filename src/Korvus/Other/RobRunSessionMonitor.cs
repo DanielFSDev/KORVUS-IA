@@ -492,6 +492,10 @@ namespace Korvus.Other
         private const double DuplicateVisitMergeSeconds = 45.0;
         private const double LastSeenSaveSeconds = 60.0;
 
+        // Código que o log traz em toda saída normal de sala: ida ao mapa ou morte.
+        // Qualquer outro código, ou a falta dele, conta como queda.
+        private const string NormalExitReason = "400";
+
         private static readonly Regex HostRegex = new(
             @"GetAddress completed id=battle host=(?<host>[^\s]+?)\.?\s",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -576,6 +580,7 @@ namespace Korvus.Other
             @"^\[Info\]\s+Use target:\s*(?<target>.+)$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        private readonly object _sync = new();
         private readonly List<RobRunSessionHistoryEntry> _history = new();
         private readonly string? _customLogFilePath;
         private readonly string? _customHistoryFilePath;
@@ -610,21 +615,32 @@ namespace Korvus.Other
 
         public void ClearHistory()
         {
-            _history.Clear();
-            _historyLoaded = true;
-            _historyDirty = true;
-            SaveHistoryIfChanged();
-
-            _cached = _cached with
+            lock (_sync)
             {
-                IsRepeatedRoom = false,
-                PreviousVisitCount = 0,
-                PreviousVisitAt = null,
-                History = Array.Empty<RobRunSessionHistoryEntry>()
-            };
+                _history.Clear();
+                _historyLoaded = true;
+                _historyDirty = true;
+                SaveHistoryIfChanged();
+
+                _cached = _cached with
+                {
+                    IsRepeatedRoom = false,
+                    PreviousVisitCount = 0,
+                    PreviousVisitAt = null,
+                    History = Array.Empty<RobRunSessionHistoryEntry>()
+                };
+            }
         }
 
         public RobRunSessionInfo Poll()
+        {
+            lock (_sync)
+            {
+                return PollLocked();
+            }
+        }
+
+        private RobRunSessionInfo PollLocked()
         {
             EnsureHistoryLoaded();
 
@@ -697,32 +713,21 @@ namespace Korvus.Other
             if (_historyLoaded)
                 return;
 
+            JsonReadStatus status = SafeJsonFile.TryRead(EffectiveHistoryFilePath, out List<RobRunSessionHistoryEntry>? loaded);
+            if (status == JsonReadStatus.Unavailable)
+                return; // tenta de novo na próxima chamada; até lá, nada é gravado por cima
+
             _historyLoaded = true;
-            try
+            if (loaded == null)
+                return;
+
+            foreach (var entry in loaded)
             {
-                string path = EffectiveHistoryFilePath;
-                if (!File.Exists(path))
-                    return;
-
-                string json = File.ReadAllText(path, Encoding.UTF8);
-                if (string.IsNullOrWhiteSpace(json))
-                    return;
-
-                var loaded = JsonConvert.DeserializeObject<List<RobRunSessionHistoryEntry>>(json);
-                if (loaded == null)
-                    return;
-
-                foreach (var entry in loaded)
-                {
-                    if (!string.IsNullOrWhiteSpace(entry?.RoomId))
-                        MergeHistoryEntry(entry);
-                }
-
-                TrimAndSortHistory();
+                if (!string.IsNullOrWhiteSpace(entry?.RoomId))
+                    MergeHistoryEntry(entry);
             }
-            catch
-            {
-            }
+
+            TrimAndSortHistory();
         }
 
         private void SaveHistoryIfChanged()
@@ -732,14 +737,7 @@ namespace Korvus.Other
 
             try
             {
-                string path = EffectiveHistoryFilePath;
-                string? dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
-
-                string tempPath = path + ".tmp";
-                File.WriteAllText(tempPath, JsonConvert.SerializeObject(_history, Formatting.Indented), Encoding.UTF8);
-                File.Move(tempPath, path, overwrite: true);
+                SafeJsonFile.WriteAtomic(EffectiveHistoryFilePath, JsonConvert.SerializeObject(_history, Formatting.Indented));
                 _historyDirty = false;
             }
             catch
@@ -876,6 +874,7 @@ namespace Korvus.Other
             DateTime? disconnectedAt = null;
             string disconnectReason = "";
             bool expectDisconnectReason = false;
+            DateTime? roomExitAt = null;
 
             RobRunGameState gameState = gameRunning ? RobRunGameState.Unknown : RobRunGameState.Closed;
             DateTime? currentLoadStartedAt = null;
@@ -887,7 +886,6 @@ namespace Korvus.Other
 
             var parsedVisits = new List<MutableVisit>();
             MutableVisit? activeVisit = null;
-            MutableVisit? lastDisconnectedVisit = null;
 
             void CloseActiveVisit(DateTime? leftAt, bool byDisconnect, string reason)
             {
@@ -948,13 +946,21 @@ namespace Korvus.Other
                 {
                     expectDisconnectReason = false;
                     var rm = DisconnectReasonRegex.Match(line);
-                    if (rm.Success)
+                    string reason = rm.Success ? rm.Groups["reason"].Value : "";
+                    if (reason == NormalExitReason)
                     {
-                        disconnectReason = rm.Groups["reason"].Value;
-                        if (lastDisconnectedVisit != null)
-                            lastDisconnectedVisit.DisconnectReason = disconnectReason;
-                        continue;
+                        CloseActiveVisit(roomExitAt, byDisconnect: false, reason: "");
                     }
+                    else
+                    {
+                        hasDisconnectAlert = true;
+                        disconnectedAt = roomExitAt;
+                        disconnectReason = reason;
+                        CloseActiveVisit(roomExitAt, byDisconnect: true, reason: reason);
+                    }
+
+                    if (rm.Success)
+                        continue;
                 }
 
                 if (line[0] == '[')
@@ -1131,13 +1137,20 @@ namespace Korvus.Other
                 if (line.Contains("DisconnectedNetworkPeerPacket battle", StringComparison.Ordinal))
                 {
                     inRoom = false;
+                    lastTs = currentTs;
+                    roomExitAt = currentDt ?? DateTime.Now;
+                    expectDisconnectReason = true;
+                    continue;
+                }
+
+                if (line.Contains("NotifyDisconnected UserKicked.", StringComparison.Ordinal))
+                {
+                    inRoom = false;
                     hasDisconnectAlert = true;
                     disconnectedAt = currentDt ?? DateTime.Now;
-                    disconnectReason = "";
+                    disconnectReason = "UserKicked";
                     lastTs = currentTs;
-                    expectDisconnectReason = true;
-                    lastDisconnectedVisit = activeVisit;
-                    CloseActiveVisit(disconnectedAt, byDisconnect: true, reason: "");
+                    CloseActiveVisit(disconnectedAt, byDisconnect: true, reason: "UserKicked");
                     continue;
                 }
 
@@ -1250,6 +1263,10 @@ namespace Korvus.Other
                     }
                 }
             }
+
+            // O log acabou antes da linha do motivo: encerra a visita sem acusar queda; a próxima leitura decide.
+            if (expectDisconnectReason)
+                CloseActiveVisit(roomExitAt, byDisconnect: false, reason: "");
 
             if (!gameRunning)
             {

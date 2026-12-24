@@ -49,15 +49,16 @@ namespace Visuality
 
         private void OnDisplayChanged(object? sender, DisplayChangedEventArgs e)
         {
-
-            Application.Current.Dispatcher.Invoke(() =>
-            {
-                ForceReposition();
-            });
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null) return;
+            dispatcher.BeginInvoke(ForceReposition);
         }
 
         private (double scaleX, double scaleY) GetDpiScale()
         {
+            if (DisplayManager.CurrentDpiScaleX > 0.1 && DisplayManager.CurrentDpiScaleY > 0.1)
+                return (DisplayManager.CurrentDpiScaleX, DisplayManager.CurrentDpiScaleY);
+
             try
             {
                 var dpi = VisualTreeHelper.GetDpi(this);
@@ -71,6 +72,15 @@ namespace Visuality
             double sx = WinAPICaller.scalingFactorX > 0 ? WinAPICaller.scalingFactorX : 1.0;
             double sy = WinAPICaller.scalingFactorY > 0 ? WinAPICaller.scalingFactorY : 1.0;
             return (sx, sy);
+        }
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            if (_isInitialized)
+            {
+                ForceReposition();
+            }
         }
 
         public void ForceReposition()

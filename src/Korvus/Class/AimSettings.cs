@@ -62,6 +62,13 @@ namespace Korvus.Class
         public static double XOffset => GetSlider("X Offset (Left/Right)");
         public static int AutoTriggerDelayMilliseconds => (int)(GetSlider("Auto Trigger Delay") * 1000);
         public static int SprayClickDelayMilliseconds => (int)(GetSlider("Spray Click Delay") * 1000);
+        public static double SprayHoldGraceMs => Math.Clamp(GetSliderOrDefault("Spray Hold Grace", 110.0), 0.0, 400.0);
+        public static double SprayGateTolerance => Math.Clamp(GetSliderOrDefault("Spray Gate Tolerance", 0.75), 0.20, 2.50);
+        public static double RecoilStrengthPercent => Math.Clamp(GetSliderOrDefault("RCS Strength", 100.0), 0.0, 250.0);
+        public static double AimDeadzonePx => Math.Clamp(GetSliderOrDefault("Aim Deadzone", 4.0), 0.0, 20.0);
+        public static double MicroSlowdownRadiusPx => Math.Clamp(GetSliderOrDefault("Micro Slowdown Radius", 18.0), 0.0, 60.0);
+        public static double StrafeLeadMs => Math.Clamp(GetSliderOrDefault("Strafe Lead (ms)", 0.0), 0.0, 200.0);
+        public static double CaptureDiskQuotaMb => Math.Clamp(GetSliderOrDefault("Capture Disk Quota (MB)", 250.0), 0.0, 4096.0);
         public static int MouseJitter => (int)GetSlider("Mouse Jitter");
         public static double MouseSensitivity => GetSlider("Mouse Sensitivity (+/-)");
         public static double KalmanLeadTime => GetSlider("Kalman Lead Time");
@@ -72,12 +79,28 @@ namespace Korvus.Class
         public static bool AutoTrigger => GetToggle("Auto Trigger");
         public static bool ConstantAiTracking => GetToggle("Constant AI Tracking");
         public static bool SprayMode => GetToggle("Spray Mode");
+        public static bool SprayOnTargetGate => GetToggleOrDefault("Spray On-Target Gate", true);
+        public static bool SprayHeadToChest => GetToggleOrDefault("Spray Head-to-Chest", false);
+        public static bool AutoBurstByDistance => GetToggleOrDefault("Auto-Burst by Distance", true);
+        public static bool AdaptiveCombatProfile => GetToggleOrDefault("Adaptive Combat Profile", true);
         public static bool ThreatTargetPriority => GetToggleOrDefault("Threat-Based Target Priority", true);
+        public static bool VelocityAdaptiveSmoothing => GetToggleOrDefault("Velocity Adaptive Smoothing", true);
         public static bool CloseRangeWideCrop => GetToggleOrDefault("Close-Range Wide Crop", true);
+        public static bool AutoCaptureRedMiss => GetToggleOrDefault("Auto-Capture Red Reticle Miss", false);
+        public static bool LowPowerWhenUnfocused => GetToggleOrDefault("Low Power When Unfocused", true);
+        public static bool AutoPauseNonCombat => GetToggleOrDefault("Auto Pause Non-Combat", true);
+        public static bool RecoilControl => GetToggleOrDefault("Recoil Control (RCS)", false);
+        public static bool AutoWeaponMode => GetToggleOrDefault("Auto Weapon Mode", false);
+        public static bool PerWeaponOverrides => GetToggleOrDefault("Per-Weapon Fine Overrides", true);
+        public static bool ProportionStabilityFilter => GetToggleOrDefault("Proportion Stability Filter", true);
+        public static bool DynamicConfidenceColors => GetToggleOrDefault("Dynamic Confidence Colors", false);
+        public static bool DeduplicateCapturedFrames => GetToggleOrDefault("Deduplicate Captured Frames", true);
         public static bool CursorCheck => GetToggle("Cursor Check");
         public static bool EnemyReticleCheck => GetToggleOrDefault("Enemy Reticle Check", true);
         public static bool IgnoreGreenAllyReticle => GetToggleOrDefault("Ignore Green Ally Reticle", true);
         public static bool RedReticleOnlyAim => GetToggleOrDefault("Red Reticle Only Aim", false);
+        public static bool StrongEnemyLock => GetToggleOrDefault("Strong Enemy Lock", false);
+        public static bool AutoQuickScope => GetToggleOrDefault("Auto Quick-Scope (ADS)", false);
         public static bool AimAssist => GetToggle("Aim Assist");
         public static bool ShowDetectedPlayer => GetToggle("Show Detected Player");
         public static bool ShowFov => GetToggle("FOV");
@@ -169,20 +192,59 @@ namespace Korvus.Class
             { "Base", "Bottom" },
         };
 
+        private static double ToDoubleFast(object? raw, double fallback = 0.0) => raw switch
+        {
+            null => fallback,
+            double d => d,
+            int i => i,
+            long l => l,
+            float f => f,
+            decimal m => (double)m,
+            string s when double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double parsed) => parsed,
+            _ => Convert.ToDouble(raw, CultureInfo.InvariantCulture)
+        };
+
+        private static bool ToBoolFast(object? raw, bool fallback = false) => raw switch
+        {
+            null => fallback,
+            bool b => b,
+            int i => i != 0,
+            long l => l != 0,
+            string s when bool.TryParse(s, out bool parsed) => parsed,
+            _ => Convert.ToBoolean(raw, CultureInfo.InvariantCulture)
+        };
+
+        private static string ToStringFast(object? raw) => raw switch
+        {
+            null => string.Empty,
+            string s => s,
+            _ => Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty
+        };
+
         public static double GetSlider(string key) =>
-            Convert.ToDouble((object)Dictionary.sliderSettings[key], CultureInfo.InvariantCulture);
+            Dictionary.sliderSettings.TryGetValue(key, out dynamic? val)
+                ? ToDoubleFast((object?)val)
+                : 0.0;
+
+        public static double GetSliderOrDefault(string key, double defaultValue) =>
+            Dictionary.sliderSettings.TryGetValue(key, out dynamic? val) && val is not null
+                ? ToDoubleFast((object?)val, defaultValue)
+                : defaultValue;
 
         public static bool GetToggle(string key) =>
-            Convert.ToBoolean((object)Dictionary.toggleState[key], CultureInfo.InvariantCulture);
+            Dictionary.toggleState.TryGetValue(key, out dynamic? val) && ToBoolFast((object?)val);
 
         public static bool GetToggleOrDefault(string key, bool defaultValue) =>
             Dictionary.toggleState.TryGetValue(key, out dynamic? val) && val is not null
-                ? Convert.ToBoolean((object)val, CultureInfo.InvariantCulture)
+                ? ToBoolFast((object?)val, defaultValue)
                 : defaultValue;
 
         public static string GetDropdown(string key)
         {
-            var value = Convert.ToString((object)Dictionary.dropdownState[key], CultureInfo.InvariantCulture) ?? string.Empty;
+            if (!Dictionary.dropdownState.TryGetValue(key, out dynamic? val) || val is null)
+                return string.Empty;
+
+            var value = ToStringFast((object?)val);
 
             return PtToEnglish.TryGetValue(value, out var english) ? english : value;
         }

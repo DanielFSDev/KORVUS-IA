@@ -42,7 +42,7 @@ namespace Visuality
             ThemeManager.ThemeChanged += OnThemeChanged;
         }
 
-        private void OnThemeChanged(object sender, Color newColor)
+        private void OnThemeChanged(object? sender, Color newColor)
         {
             Dispatcher.Invoke(() =>
             {
@@ -60,14 +60,20 @@ namespace Visuality
                 SetColorAnimation((Color)SwitchMoving.Background.GetValue(SolidColorBrush.ColorProperty), EnableColor, TimeSpan.Zero);
             }
         }
-        private void WriteJSON()
+        private void WriteJSON(string configName)
         {
-            SaveDictionary.WriteJSON(Dictionary.sliderSettings
+            bool saved = SaveDictionary.WriteJSON(Dictionary.sliderSettings
                                     .Concat(Dictionary.dropdownState)
                                     .Where(kvp => kvp.Key != "Screen Capture Method")
                                     .GroupBy(kvp => kvp.Key)
                                     .ToDictionary(g => g.Key, g => g
-                                    .First().Value), $"bin\\configs\\{ConfigNameTextbox.Text}.cfg", RecommendedModelNameTextBox.Text, ExtraStrings);
+                                    .First().Value), $"bin\\configs\\{configName}.cfg", RecommendedModelNameTextBox.Text, ExtraStrings);
+            if (!saved)
+            {
+                LogManager.Log(LogManager.LogLevel.Error, $"Não foi possível salvar a config '{configName}'.", true);
+                return;
+            }
+
             LogManager.Log(LogManager.LogLevel.Info, $"Config has been saved to bin/configs.", true);
             Close();
         }
@@ -90,11 +96,19 @@ namespace Visuality
 
         private void SaveButton_Click(object sender, RoutedEventArgs e)
         {
-            if (!File.Exists($"bin/configs/{ConfigNameTextbox.Text}.cfg") ||
+            string configName = ConfigNameTextbox.Text.Trim();
+            if (!SaveDictionary.IsValidConfigName(configName))
+            {
+                MessageBox.Show("Nome inválido. Use um nome sem os caracteres \\ / : * ? \" < > |",
+                    $"{Title} - Configuration Saver", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (!File.Exists($"bin/configs/{configName}.cfg") ||
                 MessageBox.Show("A config already exists with the same name, would you like to overwrite it?",
                     $"{Title} - Configuration Saver", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
             {
-                WriteJSON();
+                WriteJSON(configName);
             }
         }
 
