@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using Visuality;
 using static AILogic.MathUtil;
@@ -23,6 +24,12 @@ namespace Korvus.AILogic
 {
     internal class AIManager : IDisposable
     {
+        [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+        private static extern uint TimeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+        private static extern uint TimeEndPeriod(uint uPeriod);
+
         private static readonly TimeSpan BenchmarkWarmupMinimumDuration = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan BenchmarkWarmupMaximumDuration = TimeSpan.FromSeconds(20);
         private static readonly TimeSpan BenchmarkSampleDuration = TimeSpan.FromSeconds(10);
@@ -35,7 +42,7 @@ namespace Korvus.AILogic
         private readonly object _sizeLock = new object();
         private volatile bool _sizeChangePending = false;
 
-        public void RequestSizeChange(int newSize)
+        public void PauseForSizeChange()
         {
             lock (_sizeLock)
             {
@@ -46,9 +53,16 @@ namespace Korvus.AILogic
         public int IMAGE_SIZE => _currentImageSize;
         private int NUM_DETECTIONS { get; set; } = 8400;
         private bool IsDynamicModel { get; set; } = false;
+        internal bool IsDynamic => IsDynamicModel;
+        internal string ModelPath => _modelPath;
 
         public static bool CurrentModelIsDynamic { get; private set; } = false;
         public static volatile bool ExternalAutoPause;
+        public static volatile bool ExternalUnfocusedPause;
+        public static volatile bool ExternalAbBenchmarkPause;
+        public static volatile bool ExternalCasinoPause;
+        public static volatile bool ExternalTriggerPause;
+        public static volatile bool ExternalRobRunFocused;
         public static volatile bool LastReticleOnEnemy;
         private static int _lastReticleStateRaw;
         public static ReticleState LastReticleState
@@ -56,6 +70,7 @@ namespace Korvus.AILogic
             get => (ReticleState)Volatile.Read(ref _lastReticleStateRaw);
             private set => Volatile.Write(ref _lastReticleStateRaw, (int)value);
         }
+        public static volatile int AutoMissCaptureCount;
         private static double _lastInferenceMs;
         public static double LastInferenceMs => Volatile.Read(ref _lastInferenceMs);
         private int ModelFixedSize { get; set; } = 640;
@@ -72,17 +87,74 @@ namespace Korvus.AILogic
         private const int SAVE_FRAME_COOLDOWN_MS = 500;
 
         private DateTime lastSavedTime = DateTime.MinValue;
+        private readonly Queue<ulong> _recentSavedFrameHashes = new(32);
+        private static int _savedCapturesSinceQuotaCheck;
+        private static long _lastQuotaCheckTicks;
+        private long _lastRealDetectionTicks;
         private long _lastRedReticleTicks;
+        private long _redReticleNoBoxSinceTicks;
+        private long _lastAutoMissSaveTicks;
+        private float _lastTargetBoxHeightPx;
+        private bool _lastTargetUsedWideCrop;
         private long _lastCloseTargetTicks;
+        private long _lastEngagedWideCropTicks;
+        private long _nextAimDiagTicks;
+        private string _diagReticleInfo = "";
+        private string _diagDetectionInfo = "";
+        private int _diagFramesSaved;
+        private long _lastDiagFrameSaveTicks;
+
+        private void TrySaveDiagFrame(Bitmap? frame)
+        {
+            if (frame == null || _diagFramesSaved >= 60 ||
+                !Dictionary.toggleState.TryGetValue("Debug Mode", out var dbg) || dbg != true)
+                return;
+
+            long now = Stopwatch.GetTimestamp();
+            if (now - _lastDiagFrameSaveTicks < Stopwatch.Frequency / 4)
+                return;
+
+            _lastDiagFrameSaveTicks = now;
+            try
+            {
+                string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug_frames");
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, $"frame_{_diagFramesSaved:D2}_{DateTime.Now:HHmmssfff}.png");
+                using var clone = new Bitmap(frame);
+                clone.Save(path, ImageFormat.Png);
+                _diagFramesSaved++;
+            }
+            catch
+            {
+            }
+        }
+
+        private void LogAimDiag(string message)
+        {
+            if (!Dictionary.toggleState.TryGetValue("Debug Mode", out var dbg) || dbg != true)
+                return;
+
+            long now = Stopwatch.GetTimestamp();
+            if (now < Volatile.Read(ref _nextAimDiagTicks))
+                return;
+
+            Volatile.Write(ref _nextAimDiagTicks, now + Stopwatch.Frequency / 4);
+            LogManager.Log(LogLevel.Info, "[AIMDIAG] " + message);
+        }
+        private AimProcessingDecisions.AdaptiveCombatAdjustments _currentAdaptive = new(0.38f, 1.0, 1.0, "Padrão");
         private readonly List<Prediction> _reusableRawPredictions = new(32);
         private readonly List<Prediction> _reusableFilteredPredictions = new(24);
+        private readonly List<(RectangleF Rect, NameplateState State)> _preFilterNameplates = new(24);
+        private readonly List<NameplateState> _reusableNameplates = new(24);
         private readonly List<Prediction> _reusableWideRawPredictions = new(32);
         private readonly List<Prediction> _reusableWidePredictions = new(24);
+        private readonly List<Prediction> _reusableSinglePrediction = new(1);
         private List<string>? _outputNames;
         private RectangleF LastDetectionBox;
         private readonly List<OverlayDetection> _lastFrameDetections = new(16);
         private KalmanPrediction kalmanPrediction;
         private WiseTheFoxPrediction wtfpredictionManager;
+        private ShalloePredictionV2 shalloePrediction;
 
         private int ScreenWidth => DisplayManager.ScreenWidth;
         private int ScreenHeight => DisplayManager.ScreenHeight;
@@ -117,14 +189,30 @@ namespace Korvus.AILogic
 
         private DenseTensor<float>? _reusableTensor;
         private float[]? _reusableInputArray;
+        private float[]? _reusableReticleSnapshot;
         private List<NamedOnnxValue>? _reusableInputs;
 
         private readonly Dictionary<string, BenchmarkData> _benchmarks = new();
         private readonly object _benchmarkLock = new();
 
+        private readonly object _overlaySync = new();
+        private OverlayRenderPayload? _pendingOverlayPayload;
+        private int _overlayDispatchScheduled;
+
+        private sealed record OverlayRenderPayload(
+            DetectedPlayerWindow Window,
+            bool Clear,
+            OverlayDetection[]? Detections,
+            bool ShowConfidence,
+            bool ShowTracers,
+            string TracerPosition,
+            double OverlayOpacity,
+            bool DynamicConfidenceColors);
+
         private readonly CaptureManager _captureManager = new();
         private readonly TargetLockSelector _targetLock = new();
         private readonly TemporalDetectionFilter _temporalFilter = new();
+        private volatile bool _displayResetPending;
         public Task<bool> InitializationTask { get; }
         public bool IsLoaded => _onnxModel != null && _outputNames != null;
         #endregion Variables
@@ -218,6 +306,7 @@ namespace Korvus.AILogic
             _modelPath = modelPath;
 
             _currentImageSize = AimSettings.ImageSize;
+            DisplayManager.DisplayChanged += OnDisplayChanged;
 
             if (AimSettings.ScreenCaptureMethod == "DirectX")
             {
@@ -226,6 +315,7 @@ namespace Korvus.AILogic
 
             kalmanPrediction = new KalmanPrediction();
             wtfpredictionManager = new WiseTheFoxPrediction();
+            shalloePrediction = new ShalloePredictionV2();
 
             _modeloptions = new RunOptions();
 
@@ -409,7 +499,7 @@ namespace Korvus.AILogic
                     LoadClasses();
 
                     var expectedShape = new int[] { 1, 4 + NUM_CLASSES, NUM_DETECTIONS };
-                    if (!outputMetadata.Values.All(metadata => metadata.Dimensions.SequenceEqual(expectedShape)))
+                    if (outputMetadata.Count == 0 || !outputMetadata.Values.All(metadata => metadata.Dimensions.SequenceEqual(expectedShape)))
                     {
                         Log(LogLevel.Error,
                             $"Output shape does not match the expected shape of {string.Join("x", expectedShape)}.\nThis model will not work with KORVUS IA, please use an YOLOv8 model converted to ONNXv8.",
@@ -446,7 +536,7 @@ namespace Korvus.AILogic
                     {
                         foreach (var item in data)
                         {
-                            if (int.TryParse(item.Key, out int classId) && item.Value.Type == JTokenType.String)
+                            if (int.TryParse(item.Key, out int classId) && item.Value?.Type == JTokenType.String)
                             {
                                 _modelClasses[classId] = item.Value.ToString();
                             }
@@ -478,7 +568,7 @@ namespace Korvus.AILogic
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool ShouldProcess()
         {
-            if (ExternalAutoPause)
+            if (ExternalAutoPause || ExternalUnfocusedPause || ExternalAbBenchmarkPause || ExternalCasinoPause)
                 return false;
 
             if (AimSettings.ShowDetectedPlayer)
@@ -488,7 +578,7 @@ namespace Korvus.AILogic
                                || InputLogic.InputBindingManager.IsHoldingBinding("Aim Keybind")
                                || InputLogic.InputBindingManager.IsHoldingBinding("Second Aim Keybind");
 
-            return activeInput && (AimSettings.AimAssist || AimSettings.AutoTrigger);
+            return activeInput && (AimSettings.AimAssist || AimSettings.AutoTrigger || AimSettings.SprayMode);
         }
 
         private async Task AiLoopAsync(CancellationToken cancellationToken)
@@ -501,8 +591,17 @@ namespace Korvus.AILogic
             {
             }
 
+            bool timerBoosted = false;
+            try
+            {
+                // Request 1ms Windows timer resolution so Task.Delay(1) wakes in ~1-2ms instead of 15.6ms.
+                timerBoosted = TimeBeginPeriod(1) == 0;
+            }
+            catch
+            {
+            }
+
             Stopwatch stopwatch = new();
-            DetectedPlayerWindow? DetectedPlayerOverlay = Dictionary.DetectedPlayerOverlay;
 
             try
             {
@@ -545,7 +644,7 @@ namespace Korvus.AILogic
                                     await _inferenceGate.WaitAsync(cancellationToken);
                                     try
                                     {
-                                        closestPrediction = await GetClosestPrediction();
+                                        closestPrediction = GetClosestPrediction();
                                     }
                                     finally
                                     {
@@ -557,6 +656,7 @@ namespace Korvus.AILogic
                                 {
                                     if (!_lastPredictionRanInference)
                                     {
+                                        MouseManager.ApplyRecoilControlTick(allowFiring: CanApplyRecoilControl());
                                         continue;
                                     }
 
@@ -568,10 +668,36 @@ namespace Korvus.AILogic
                                         !(AimSettings.IgnoreGreenAllyReticle && LastReticleState == ReticleState.AllyGreen))
                                     {
                                         await AutoTrigger(hasYoloBox: false);
+                                        MouseManager.ApplyRecoilControlTick(allowFiring: CanApplyRecoilControl());
                                         continue;
                                     }
 
-                                    MouseManager.ResetSprayState();
+                                    double msSinceReal = _lastRealDetectionTicks > 0
+                                        ? (Stopwatch.GetTimestamp() - _lastRealDetectionTicks) * 1000.0 / Stopwatch.Frequency
+                                        : double.MaxValue;
+
+                                    bool holdThroughMiss = !_suppressOutputActions
+                                        && !ExternalAutoPause
+                                        && !ExternalUnfocusedPause
+                                        && !ExternalAbBenchmarkPause
+                                        && !ExternalCasinoPause
+                                        && !ExternalTriggerPause
+                                        && !CasinoAutoBetController.IsAutoBettingActive
+                                        && AimProcessingDecisions.ShouldHoldSprayThroughMiss(
+                                            AimSettings.SprayMode,
+                                            MouseManager.IsMouseButtonDown,
+                                            InputBindingManager.IsHoldingBinding("Aim Keybind"),
+                                            InputBindingManager.IsHoldingBinding("Second Aim Keybind"),
+                                            AimSettings.ConstantAiTracking,
+                                            msSinceReal,
+                                            AimSettings.SprayHoldGraceMs);
+
+                                    if (!holdThroughMiss)
+                                    {
+                                        MouseManager.ResetSprayState();
+                                    }
+
+                                    MouseManager.ApplyRecoilControlTick(allowFiring: CanApplyRecoilControl());
                                     continue;
                                 }
 
@@ -590,22 +716,36 @@ namespace Korvus.AILogic
                                     await AutoTrigger();
                                 }
 
+                                MouseManager.ApplyRecoilControlTick(allowFiring: CanApplyRecoilControl());
+
                                 totalTime += stopwatch.ElapsedMilliseconds;
                                 iterationCount++;
                             }
                             else
                             {
-                                if (ExternalAutoPause)
+                                if (ExternalUnfocusedPause || ExternalAbBenchmarkPause || ExternalCasinoPause)
                                 {
                                     LastReticleOnEnemy = false;
                                     LastReticleState = ReticleState.Neutral;
                                     DisableOverlay(Dictionary.DetectedPlayerOverlay);
                                     MouseManager.ResetSprayState();
+                                    MouseManager.ResetRecoilState();
+                                    await Task.Delay(100, cancellationToken);
+                                }
+                                else if (ExternalAutoPause)
+                                {
+                                    LastReticleOnEnemy = false;
+                                    LastReticleState = ReticleState.Neutral;
+                                    DisableOverlay(Dictionary.DetectedPlayerOverlay);
+                                    MouseManager.ResetSprayState();
+                                    MouseManager.ResetRecoilState();
                                     await Task.Delay(10, cancellationToken);
                                 }
                                 else
                                 {
+                                    LogAimDiag($"skip process: AutoPause={ExternalAutoPause} Unfocused={ExternalUnfocusedPause} AbBench={ExternalAbBenchmarkPause} Casino={ExternalCasinoPause} Trigger={ExternalTriggerPause}; ShowDetected={AimSettings.ShowDetectedPlayer} AimAssist={AimSettings.AimAssist} Constant={AimSettings.ConstantAiTracking} AimKey={InputBindingManager.IsHoldingBinding("Aim Keybind")} SecondAimKey={InputBindingManager.IsHoldingBinding("Second Aim Keybind")}");
                                     MouseManager.ResetSprayState();
+                                    MouseManager.ApplyRecoilControlTick(allowFiring: CanApplyRecoilControl(requireFocusOrAimKey: true));
                                     await Task.Delay(1, cancellationToken);
                                 }
                             }
@@ -627,6 +767,10 @@ namespace Korvus.AILogic
             }
             finally
             {
+                if (timerBoosted)
+                {
+                    try { TimeEndPeriod(1); } catch { }
+                }
                 MouseManager.ResetSprayState();
                 DisableOverlay(Dictionary.DetectedPlayerOverlay);
             }
@@ -669,7 +813,7 @@ namespace Korvus.AILogic
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private async Task AutoTrigger(bool hasYoloBox = true)
         {
-            if (_suppressOutputActions || CasinoAutoBetController.IsAutoBettingActive)
+            if (_suppressOutputActions || ExternalTriggerPause || ExternalUnfocusedPause || ExternalCasinoPause || CasinoAutoBetController.IsAutoBettingActive)
             {
                 MouseManager.ResetSprayState();
                 return;
@@ -683,6 +827,7 @@ namespace Korvus.AILogic
 
             if (!AimProcessingDecisions.ShouldAttemptAutoTrigger(
                 AimSettings.AutoTrigger,
+                AimSettings.SprayMode,
                 InputBindingManager.IsHoldingBinding("Aim Keybind"),
                 InputBindingManager.IsHoldingBinding("Second Aim Keybind"),
                 AimSettings.ConstantAiTracking))
@@ -691,19 +836,39 @@ namespace Korvus.AILogic
                 return;
             }
 
+            double msSinceRealForBurst = _lastRealDetectionTicks > 0
+                ? (Stopwatch.GetTimestamp() - _lastRealDetectionTicks) * 1000.0 / Stopwatch.Frequency
+                : double.MaxValue;
+            float burstBoxHeight = hasYoloBox
+                ? _lastTargetBoxHeightPx
+                : (msSinceRealForBurst <= 250.0 ? _lastTargetBoxHeightPx : 0f);
+            var rangeAdj = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
+            bool useAutoBurst = rangeAdj.ForceAutoBurst ??
+                AimProcessingDecisions.ShouldUseAutoBurst(AimSettings.AutoBurstByDistance, burstBoxHeight, IMAGE_SIZE);
+
             if (AimSettings.EnemyReticleCheck)
             {
                 if (!LastReticleOnEnemy)
                 {
                     if (AimSettings.SprayMode && MouseManager.IsMouseButtonDown)
                     {
-                        MouseManager.ResetSprayState();
+                        double msSinceReticle = _lastRedReticleTicks > 0
+                            ? (Stopwatch.GetTimestamp() - _lastRedReticleTicks) * 1000.0 / Stopwatch.Frequency
+                            : double.MaxValue;
+                        // When already spraying a YOLO-locked hostile target, allow a wider flicker grace
+                        // (420ms at point-blank where muzzle flash/smoke covers the center dot, 260ms at mid/long range).
+                        bool isPointBlankBox = hasYoloBox && _lastTargetBoxHeightPx >= IMAGE_SIZE * 0.45f;
+                        double effGraceMs = isPointBlankBox
+                            ? Math.Max(AimSettings.SprayHoldGraceMs, 420.0)
+                            : (hasYoloBox ? Math.Max(AimSettings.SprayHoldGraceMs, 260.0) : AimSettings.SprayHoldGraceMs);
+                        if (msSinceReticle > effGraceMs)
+                            MouseManager.ResetSprayState();
                     }
                     return;
                 }
 
                 // Reticle dot is confirmed red on an enemy -> fire directly without blocking on YOLO box gate.
-                await MouseManager.DoTriggerClick(detectionBox: null);
+                await MouseManager.DoTriggerClick(detectionBox: null, bypassSprayGate: true, useAutoBurst: useAutoBurst);
                 return;
             }
 
@@ -712,7 +877,7 @@ namespace Korvus.AILogic
 
             if (AimSettings.SprayMode)
             {
-                await MouseManager.DoTriggerClick(LastDetectionBox);
+                await MouseManager.DoTriggerClick(LastDetectionBox, useAutoBurst: useAutoBurst);
                 return;
             }
 
@@ -727,16 +892,13 @@ namespace Korvus.AILogic
             {
                 await MouseManager.DoTriggerClick();
             }
-
-            if (!AimSettings.AimAssist || !AimSettings.ShowDetectedPlayer) return;
-
         }
         private void CheckSprayRelease()
         {
             if (!MouseManager.IsMouseButtonDown) return;
 
-            if (!AimSettings.SprayMode || !AimProcessingDecisions.ShouldKeepSprayActive(
-                AimSettings.AutoTrigger,
+            if (!AimProcessingDecisions.ShouldKeepSprayActive(
+                AimSettings.SprayMode,
                 InputBindingManager.IsHoldingBinding("Aim Keybind"),
                 InputBindingManager.IsHoldingBinding("Second Aim Keybind"),
                 AimSettings.ConstantAiTracking))
@@ -775,15 +937,20 @@ namespace Korvus.AILogic
             }
         }
 
-        private static void DisableOverlay(DetectedPlayerWindow? DetectedPlayerOverlay)
+        private void DisableOverlay(DetectedPlayerWindow? DetectedPlayerOverlay)
         {
-            if (DetectedPlayerOverlay != null && Application.Current != null)
-            {
-                Application.Current.Dispatcher.BeginInvoke(() =>
-                {
-                    DetectedPlayerOverlay.ClearDetections();
-                });
-            }
+            if (DetectedPlayerOverlay == null || Application.Current == null)
+                return;
+
+            ScheduleCoalescedOverlay(new OverlayRenderPayload(
+                Window: DetectedPlayerOverlay,
+                Clear: true,
+                Detections: null,
+                ShowConfidence: false,
+                ShowTracers: false,
+                TracerPosition: string.Empty,
+                OverlayOpacity: 1.0,
+                DynamicConfidenceColors: false));
         }
 
         private void UpdateOverlay(DetectedPlayerWindow DetectedPlayerOverlay, Prediction closestPrediction)
@@ -795,20 +962,102 @@ namespace Korvus.AILogic
                 ? _lastFrameDetections.ToArray()
                 : [new OverlayDetection(LastDetectionBox, closestPrediction.ClassName ?? string.Empty, closestPrediction.Confidence, true)];
 
-            bool showConfidence = AimSettings.ShowAiConfidence;
-            bool showTracers = AimSettings.ShowTracers;
-            string tracerPosition = AimSettings.TracerPosition;
-            double overlayOpacity = AimSettings.OverlayOpacity;
+            ScheduleCoalescedOverlay(new OverlayRenderPayload(
+                Window: DetectedPlayerOverlay,
+                Clear: false,
+                Detections: snapshot,
+                ShowConfidence: AimSettings.ShowAiConfidence,
+                ShowTracers: AimSettings.ShowTracers,
+                TracerPosition: AimSettings.TracerPosition,
+                OverlayOpacity: AimSettings.OverlayOpacity,
+                DynamicConfidenceColors: AimSettings.DynamicConfidenceColors));
+        }
 
-            Application.Current.Dispatcher.BeginInvoke(() =>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool CanApplyRecoilControl(bool requireFocusOrAimKey = false)
+        {
+            if (_suppressOutputActions ||
+                ExternalAutoPause ||
+                ExternalUnfocusedPause ||
+                ExternalAbBenchmarkPause ||
+                ExternalCasinoPause ||
+                ExternalTriggerPause ||
+                CasinoAutoBetController.IsAutoBettingActive)
             {
-                DetectedPlayerOverlay.RenderDetections(
-                    snapshot,
-                    showConfidence,
-                    showTracers,
-                    tracerPosition,
-                    overlayOpacity);
-            });
+                return false;
+            }
+
+            if (!requireFocusOrAimKey)
+                return true;
+
+            return ExternalRobRunFocused ||
+                   InputBindingManager.IsHoldingBinding("Aim Keybind") ||
+                   InputBindingManager.IsHoldingBinding("Second Aim Keybind");
+        }
+
+        private void ScheduleCoalescedOverlay(OverlayRenderPayload payload)
+        {
+            lock (_overlaySync)
+            {
+                _pendingOverlayPayload = payload;
+            }
+
+            if (Interlocked.CompareExchange(ref _overlayDispatchScheduled, 1, 0) != 0)
+                return;
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null)
+            {
+                Interlocked.Exchange(ref _overlayDispatchScheduled, 0);
+                return;
+            }
+
+            dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(FlushPendingOverlay));
+        }
+
+        private void FlushPendingOverlay()
+        {
+            try
+            {
+                OverlayRenderPayload? latest;
+                lock (_overlaySync)
+                {
+                    latest = _pendingOverlayPayload;
+                    _pendingOverlayPayload = null;
+                }
+
+                if (latest == null)
+                    return;
+
+                if (latest.Clear)
+                {
+                    latest.Window.ClearDetections();
+                }
+                else if (latest.Detections != null)
+                {
+                    latest.Window.RenderDetections(
+                        latest.Detections,
+                        latest.ShowConfidence,
+                        latest.ShowTracers,
+                        latest.TracerPosition,
+                        latest.OverlayOpacity,
+                        latest.DynamicConfidenceColors);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _overlayDispatchScheduled, 0);
+                bool hasMore;
+                lock (_overlaySync)
+                {
+                    hasMore = _pendingOverlayPayload != null;
+                }
+                var dispatcher = Application.Current?.Dispatcher;
+                if (hasMore && dispatcher != null && Interlocked.CompareExchange(ref _overlayDispatchScheduled, 1, 0) == 0)
+                {
+                    dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(FlushPendingOverlay));
+                }
+            }
         }
 
         private void CalculateCoordinates(DetectedPlayerWindow? DetectedPlayerOverlay, Prediction closestPrediction)
@@ -845,21 +1094,63 @@ namespace Korvus.AILogic
             if (PredictionFilter.IsCompactTargetClass(closestPrediction.ClassName))
             {
                 // Head / in-vehicle occupant boxes are already centered around the exposed head/upper torso.
+                _currentAdaptive = AimProcessingDecisions.ComputeAdaptiveCombat(
+                    AimSettings.AdaptiveCombatProfile,
+                    rect.Height,
+                    IMAGE_SIZE,
+                    0.45f);
                 yAdjustment = rect.Height * 0.45f;
-            }
-            else if (AimSettings.YAxisPercentageAdjustment)
-            {
-                yAdjustment = rect.Height * (float)(AimSettings.YOffsetPercent / 100.0);
             }
             else
             {
-                yAdjustment = AimSettings.AimingBoundariesAlignment switch
+                float baseRatio;
+                double? weaponYOverride = AimSettings.PerWeaponOverrides
+                    ? WeaponProfileManager.ResolveForWeapon(WeaponProfileManager.ActiveWeaponKey)?.YOffsetPercentOverride
+                    : null;
+
+                if (weaponYOverride.HasValue)
                 {
-                    "Top" => rect.Height * 0.15f,
-                    "Center" => rect.Height * 0.38f,
-                    "Bottom" => rect.Height * 0.85f,
-                    _ => rect.Height * 0.38f
-                };
+                    baseRatio = (float)(Math.Clamp(weaponYOverride.Value, 5.0, 95.0) / 100.0);
+                }
+                else if (AimSettings.YAxisPercentageAdjustment)
+                {
+                    baseRatio = (float)(AimSettings.YOffsetPercent / 100.0);
+                }
+                else
+                {
+                    baseRatio = AimSettings.AimingBoundariesAlignment switch
+                    {
+                        "Top" => 0.18f,
+                        "Center" => 0.38f,
+                        "Bottom" => 0.85f,
+                        _ => 0.38f
+                    };
+                }
+
+                var rangeAdj = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
+                if (rangeAdj.Preset != CombatRangePreset.Standard)
+                {
+                    baseRatio = Math.Clamp(baseRatio + rangeAdj.YRatioDelta, MathF.Max(0.10f, rangeAdj.MinYRatio), 0.85f);
+                }
+
+                _currentAdaptive = AimProcessingDecisions.ComputeAdaptiveCombat(
+                    AimSettings.AdaptiveCombatProfile,
+                    rect.Height,
+                    IMAGE_SIZE,
+                    baseRatio);
+
+                float effectiveRatio = AimProcessingDecisions.CalculateHeadToChestYRatio(
+                    _currentAdaptive.EffectiveYRatio,
+                    MouseManager.GetActiveSprayDurationMs(),
+                    AimSettings.SprayHeadToChest);
+
+                effectiveRatio = AimProcessingDecisions.AdjustYRatioForClippedCloseTarget(
+                    effectiveRatio,
+                    rect,
+                    IMAGE_SIZE,
+                    isWideCrop: _lastTargetUsedWideCrop);
+
+                yAdjustment = rect.Height * effectiveRatio;
             }
 
             float rawDy = (yBase + yAdjustment) - (IMAGE_SIZE * 0.5f);
@@ -868,40 +1159,77 @@ namespace Korvus.AILogic
 
         private void HandleAim(Prediction closestPrediction)
         {
-            if (_suppressOutputActions || CasinoAutoBetController.IsAutoBettingActive)
+            if (_suppressOutputActions || ExternalUnfocusedPause || ExternalCasinoPause || CasinoAutoBetController.IsAutoBettingActive)
+            {
+                LogAimDiag($"aim blocked before gate: suppress={_suppressOutputActions} unfocused={ExternalUnfocusedPause} casino={ExternalCasinoPause} autobet={CasinoAutoBetController.IsAutoBettingActive}; {_diagReticleInfo}; {_diagDetectionInfo}");
                 return;
+            }
 
             if (AimSettings.IgnoreGreenAllyReticle && LastReticleState == ReticleState.AllyGreen)
+            {
+                LogAimDiag($"aim blocked: ally green reticle; {_diagDetectionInfo}");
                 return;
+            }
 
             double msSinceRedReticle = _lastRedReticleTicks > 0
                 ? (Stopwatch.GetTimestamp() - _lastRedReticleTicks) * 1000.0 / Stopwatch.Frequency
                 : double.MaxValue;
+            // Sync RedReticleOnlyAim grace with active spray/point-blank grace so muzzle flash / smoke never drops aim assist mid-spray.
+            bool isFiringNow = MouseManager.IsMouseButtonDown ||
+                               Korvus.MouseMovementLibraries.StandardMouseSupport.StandardMouse.IsLeftButtonPhysicallyDown();
+            double redAimGraceMs = isFiringNow
+                ? (_lastTargetBoxHeightPx >= IMAGE_SIZE * 0.45f
+                    ? Math.Max(AimSettings.SprayHoldGraceMs, 420.0)
+                    : Math.Max(AimSettings.SprayHoldGraceMs, 260.0))
+                : 220.0;
             if (!AimProcessingDecisions.ShouldAllowRedReticleOnlyAim(
                 AimSettings.RedReticleOnlyAim,
                 LastReticleOnEnemy,
-                msSinceRedReticle))
+                msSinceRedReticle,
+                graceMs: redAimGraceMs))
             {
+                LogAimDiag($"GATE BLOCK redOnly={AimSettings.RedReticleOnlyAim} lastOnEnemy={LastReticleOnEnemy} sinceRedMs={msSinceRedReticle:F0} graceMs={redAimGraceMs:F0}; {_diagReticleInfo}; {_diagDetectionInfo}");
                 return;
             }
 
             if (AimSettings.AimAssist &&
                 (AimSettings.ConstantAiTracking ||
-                 AimSettings.AimAssist && InputBindingManager.IsHoldingBinding("Aim Keybind") ||
-                 AimSettings.AimAssist && InputBindingManager.IsHoldingBinding("Second Aim Keybind")))
+                 InputBindingManager.IsHoldingBinding("Aim Keybind") ||
+                 InputBindingManager.IsHoldingBinding("Second Aim Keybind")))
             {
+                var rangeAdj = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
+                double weaponSensMult = AimSettings.PerWeaponOverrides
+                    ? (WeaponProfileManager.ResolveForWeapon(WeaponProfileManager.ActiveWeaponKey)?.SensitivityMultiplier ?? 1.0)
+                    : 1.0;
+                double effDeadzoneScale = _currentAdaptive.DeadzoneScale * rangeAdj.DeadzoneMultiplier;
+                double effSensScale = _currentAdaptive.SensitivityScale * rangeAdj.SensitivityMultiplier * weaponSensMult;
+                bool strongLock = AimSettings.StrongEnemyLock;
+
                 if (AimSettings.Predictions)
                 {
-                    HandlePredictions(kalmanPrediction, closestPrediction, detectedX, detectedY);
+                    HandlePredictions(kalmanPrediction, closestPrediction, detectedX, detectedY, effDeadzoneScale, effSensScale, strongLock);
                 }
                 else
                 {
-                    MouseManager.MoveCrosshair(detectedX, detectedY);
+                    LogAimDiag($"MOVE detected=({detectedX},{detectedY}) center=({ScreenWidth / 2},{ScreenHeight / 2}) dx={detectedX - (ScreenWidth / 2)} dy={(AimSettings.XAxisOnly ? 0 : detectedY - (ScreenHeight / 2))} sens={AimSettings.MouseSensitivity} strong={strongLock}; {_diagReticleInfo}; {_diagDetectionInfo}");
+                    MouseManager.MoveCrosshair(
+                        detectedX,
+                        detectedY,
+                        deadzoneScale: effDeadzoneScale,
+                        sensitivityScale: effSensScale,
+                        strongEnemyLock: strongLock);
                 }
             }
         }
 
-        private void HandlePredictions(KalmanPrediction kalmanPrediction, Prediction closestPrediction, int detectedX, int detectedY)
+        private void HandlePredictions(
+            KalmanPrediction kalmanPrediction,
+            Prediction closestPrediction,
+            int detectedX,
+            int detectedY,
+            double deadzoneScale,
+            double sensitivityScale,
+            bool strongEnemyLock)
         {
             var predictionMethod = AimSettings.PredictionMethod;
             switch (predictionMethod)
@@ -917,13 +1245,23 @@ namespace Korvus.AILogic
                     kalmanPrediction.UpdateKalmanFilter(detection);
                     var predictedPosition = kalmanPrediction.GetKalmanPosition();
 
-                    MouseManager.MoveCrosshair(predictedPosition.X, predictedPosition.Y);
+                    MouseManager.MoveCrosshair(
+                        predictedPosition.X,
+                        predictedPosition.Y,
+                        deadzoneScale: deadzoneScale,
+                        sensitivityScale: sensitivityScale,
+                        strongEnemyLock: strongEnemyLock);
                     break;
 
                 case "Shall0e's Prediction":
 
-                    ShalloePredictionV2.UpdatePosition(detectedX, detectedY);
-                    MouseManager.MoveCrosshair(ShalloePredictionV2.GetSPX(), ShalloePredictionV2.GetSPY());
+                    shalloePrediction.UpdatePosition(detectedX, detectedY);
+                    MouseManager.MoveCrosshair(
+                        shalloePrediction.GetSPX(),
+                        shalloePrediction.GetSPY(),
+                        deadzoneScale: deadzoneScale,
+                        sensitivityScale: sensitivityScale,
+                        strongEnemyLock: strongEnemyLock);
                     break;
 
                 case "wisethef0x's EMA Prediction":
@@ -936,14 +1274,35 @@ namespace Korvus.AILogic
 
                     wtfpredictionManager.UpdateDetection(wtfdetection);
                     var wtfpredictedPosition = wtfpredictionManager.GetEstimatedPosition();
-                    MouseManager.MoveCrosshair(wtfpredictedPosition.X, wtfpredictedPosition.Y);
+                    MouseManager.MoveCrosshair(
+                        wtfpredictedPosition.X,
+                        wtfpredictedPosition.Y,
+                        deadzoneScale: deadzoneScale,
+                        sensitivityScale: sensitivityScale,
+                        strongEnemyLock: strongEnemyLock);
                     break;
             }
         }
 
-        private async Task<Prediction?> GetClosestPrediction(bool useMousePosition = true)
+        private void OnDisplayChanged(object? sender, DisplayChangedEventArgs e)
+        {
+            _displayResetPending = true;
+        }
+
+        private Prediction? GetClosestPrediction(bool useMousePosition = true)
         {
             _lastPredictionRanInference = false;
+            if (_displayResetPending)
+            {
+                _displayResetPending = false;
+                _targetLock.Reset();
+                _temporalFilter.Reset();
+                kalmanPrediction.Reset();
+                wtfpredictionManager.Reset();
+                shalloePrediction.Reset();
+                _lastFrameDetections.Clear();
+            }
+
             Rectangle detectionBox = CreateDetectionBox(useMousePosition);
 
             if (_reusableInputArray == null || _reusableInputArray.Length != 3 * IMAGE_SIZE * IMAGE_SIZE)
@@ -952,11 +1311,23 @@ namespace Korvus.AILogic
             }
             float[] inputArray = _reusableInputArray;
 
-            bool needBitmap = AimSettings.CollectDataWhilePlaying;
+            bool engaged = AimSettings.ConstantAiTracking
+                || InputBindingManager.IsHoldingBinding("Aim Keybind")
+                || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
+
+            bool debugModeActive = Dictionary.toggleState.TryGetValue("Debug Mode", out var debugFlag) && debugFlag == true;
+            bool needBitmap = AimSettings.CollectDataWhilePlaying || debugModeActive;
+            var rangeAdjForCrop = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
+            bool wideCropEnabled = rangeAdjForCrop.ForceWideCrop ?? AimSettings.CloseRangeWideCrop;
+            long preCaptureTicks = Stopwatch.GetTimestamp();
+            bool shouldPrepareWideGpuCopy = !_benchmarkMode && wideCropEnabled && (
+                engaged ||
+                LastReticleOnEnemy ||
+                (_lastCloseTargetTicks > 0 && ((preCaptureTicks - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 800.0));
             Rectangle? prepareWideBox = null;
-            if (!_benchmarkMode && AimSettings.CloseRangeWideCrop)
+            if (shouldPrepareWideGpuCopy)
             {
-                int wideSize = Math.Min(Math.Min(ScreenWidth, ScreenHeight), (int)Math.Round(IMAGE_SIZE * 1.5));
+                int wideSize = Math.Min(Math.Min(ScreenWidth, ScreenHeight), (int)Math.Round(IMAGE_SIZE * 1.85));
                 if (wideSize > IMAGE_SIZE)
                 {
                     var displayBounds = new Rectangle(ScreenLeft, ScreenTop, ScreenWidth, ScreenHeight);
@@ -977,20 +1348,35 @@ namespace Korvus.AILogic
                     allowStaleCache: _benchmarkMode, needBitmap: needBitmap, out frame, prepareWideBox: prepareWideBox);
             }
 
-            if (!captured) return null;
+            if (!captured)
+            {
+                LogAimDiag($"capture failed box={detectionBox} display={DisplayManager.ScreenLeft},{DisplayManager.ScreenTop},{DisplayManager.ScreenWidth}x{DisplayManager.ScreenHeight} reticle={LastReticleState}");
+                // Never let stale red-reticle state or last-frame boxes auto-fire on a dead frame.
+                LastReticleOnEnemy = false;
+                _lastFrameDetections.Clear();
+                return null;
+            }
 
             ReticleDetectionResult reticleResult = !_benchmarkMode
                 ? EnemyReticleDetector.DetectReticle(inputArray, IMAGE_SIZE)
                 : new ReticleDetectionResult(ReticleState.Neutral, false, 0, 0f);
             LastReticleState = reticleResult.State;
             bool reticleRed = reticleResult.State == ReticleState.EnemyRed;
+            int centerIdx = (IMAGE_SIZE / 2 * IMAGE_SIZE) + (IMAGE_SIZE / 2);
+            int centerPlane = IMAGE_SIZE * IMAGE_SIZE;
+            _diagReticleInfo = $"reticle={reticleResult.State} red={reticleRed} corePx={reticleResult.CoreColorPixels} ring={reticleResult.RingColorRatio:F2} center=({inputArray[centerIdx]:F2},{inputArray[centerPlane + centerIdx]:F2},{inputArray[centerPlane * 2 + centerIdx]:F2})";
             LastReticleOnEnemy = reticleRed;
             if (reticleRed)
             {
-                _lastRedReticleTicks = Stopwatch.GetTimestamp();
+                long nowTicks = Stopwatch.GetTimestamp();
+                _lastRedReticleTicks = nowTicks;
+                _lastRealDetectionTicks = nowTicks;
+                _lastCloseTargetTicks = nowTicks;
             }
             else if (AimSettings.IgnoreGreenAllyReticle && reticleResult.State == ReticleState.AllyGreen)
             {
+                _redReticleNoBoxSinceTicks = 0;
+                _lastTargetBoxHeightPx = 0f;
                 _targetLock.Reset();
                 _lastFrameDetections.Clear();
                 MouseManager.ResetSprayState();
@@ -1039,14 +1425,22 @@ namespace Korvus.AILogic
                 float fovMinY = (IMAGE_SIZE - FovSize) / 2.0f;
                 float fovMaxY = (IMAGE_SIZE + FovSize) / 2.0f;
 
+                float minConfidence = AimSettings.MinimumConfidence;
+                string selectedClass = AimSettings.TargetClass;
+                bool smartFilter = !_benchmarkMode && AimSettings.SmartTargetFilter;
+                bool maskWeapon = !_benchmarkMode && AimSettings.MaskWeaponZone;
+                bool maskThirdPersonSelf = !_benchmarkMode && AimSettings.ThirdPersonSupport;
+                bool filterBlueAllies = !_benchmarkMode && AimSettings.IgnoreGreenAllyReticle;
+                float horizontalStretch = (float)DisplayManager.CurrentHorizontalStretchFactor;
+
                 List<Prediction> KDPredictions;
                 using (Benchmark("PrepareKDTreeData"))
                 {
-                    float minConfidence = AimSettings.MinimumConfidence;
-                    string selectedClass = AimSettings.TargetClass;
-                    bool smartFilter = !_benchmarkMode && AimSettings.SmartTargetFilter;
-                    bool maskWeapon = !_benchmarkMode && AimSettings.MaskWeaponZone;
-                    bool maskThirdPersonSelf = !_benchmarkMode && AimSettings.ThirdPersonSupport;
+                    // When ROB RUN's red center dot already confirmed an enemy under the crosshair,
+                    // accept lower-confidence close-range YOLO boxes so high MinConf (e.g. 73%) never drops point-blank torsos.
+                    float primaryMinConf = (!_benchmarkMode && reticleRed)
+                        ? MathF.Min(minConfidence, 0.35f)
+                        : minConfidence;
 
                     KDPredictions = PredictionFilter.CreatePredictions(
                         outputTensor,
@@ -1055,7 +1449,7 @@ namespace Korvus.AILogic
                         NUM_DETECTIONS,
                         NUM_CLASSES,
                         _modelClasses,
-                        minConfidence,
+                        primaryMinConf,
                         selectedClass,
                         fovMinX,
                         fovMaxX,
@@ -1065,31 +1459,106 @@ namespace Korvus.AILogic
                         maskWeaponZone: maskWeapon,
                         maskThirdPersonSelf: maskThirdPersonSelf,
                         reuseRawBuffer: _reusableRawPredictions,
-                        reuseOutputBuffer: _reusableFilteredPredictions);
+                        reuseOutputBuffer: _reusableFilteredPredictions,
+                        allowCloseRangeFullFrame: !_benchmarkMode && reticleRed,
+                        horizontalStretchFactor: horizontalStretch);
+
+                    // When red reticle lowered the threshold, keep low-confidence boxes only if they actually cover/touch the center reticle.
+                    if (!_benchmarkMode && reticleRed && primaryMinConf < minConfidence)
+                    {
+                        float halfImg = IMAGE_SIZE * 0.5f;
+                        for (int i = KDPredictions.Count - 1; i >= 0; i--)
+                        {
+                            var p = KDPredictions[i];
+                            if (p.Confidence >= minConfidence)
+                                continue;
+
+                            var r = p.Rectangle;
+                            bool coversCenter = halfImg >= (r.Left - 18f) && halfImg <= (r.Right + 18f) &&
+                                                halfImg >= (r.Top - 18f) && halfImg <= (r.Bottom + 18f);
+                            if (!coversCenter)
+                                KDPredictions.RemoveAt(i);
+                        }
+                    }
 
                     if (!_benchmarkMode)
                     {
-                        bool engagedForFilter = AimSettings.ConstantAiTracking
-                            || InputBindingManager.IsHoldingBinding("Aim Keybind")
-                            || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
-                        bool bypassTemporal = reticleRed || (engagedForFilter && _targetLock.HasLock);
+                        bool anyRedNameplate = false;
+                        _preFilterNameplates.Clear();
+                        for (int i = KDPredictions.Count - 1; i >= 0; i--)
+                        {
+                            var rect = KDPredictions[i].Rectangle;
+                            var np = EnemyReticleDetector.DetectAboveBoxNameplate(inputArray, IMAGE_SIZE, rect, horizontalStretch);
+                            if (filterBlueAllies && np == NameplateState.AllyBlue)
+                            {
+                                KDPredictions.RemoveAt(i);
+                            }
+                            else
+                            {
+                                if (np == NameplateState.EnemyRed)
+                                    anyRedNameplate = true;
+                                _preFilterNameplates.Add((rect, np));
+                            }
+                        }
+
+                        bool bypassTemporal = reticleRed || anyRedNameplate || (engaged && _targetLock.HasLock);
                         int requiredHits = (smartFilter && !bypassTemporal) ? 2 : 1;
-                        KDPredictions = _temporalFilter.Filter(KDPredictions, requiredHits);
+                        KDPredictions = _temporalFilter.Filter(
+                            KDPredictions,
+                            requiredHits,
+                            enableProportionStabilityFilter: AimSettings.ProportionStabilityFilter);
+
+                        // Reuse already-scanned nameplate states (zero second pixel scan in LinearSearch).
+                        _reusableNameplates.Clear();
+                        for (int i = 0; i < KDPredictions.Count; i++)
+                        {
+                            var rect = KDPredictions[i].Rectangle;
+                            NameplateState matched = NameplateState.None;
+                            for (int j = 0; j < _preFilterNameplates.Count; j++)
+                            {
+                                if (_preFilterNameplates[j].Rect == rect)
+                                {
+                                    matched = _preFilterNameplates[j].State;
+                                    break;
+                                }
+                            }
+                            _reusableNameplates.Add(matched);
+                        }
                     }
                 }
 
-                bool engaged = AimSettings.ConstantAiTracking
-                    || InputBindingManager.IsHoldingBinding("Aim Keybind")
-                    || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
-
-                if (KDPredictions.Count == 0 && !_benchmarkMode && AimSettings.CloseRangeWideCrop && prepareWideBox.HasValue)
+                bool usedWideCrop = false;
+                int primaryCount = KDPredictions.Count;
+                _diagDetectionInfo = $"primaryBoxes={primaryCount} stretch={horizontalStretch:F2} wideEnabled={wideCropEnabled}";
+                float[]? primaryReticleSnapshot = null;
+                if (KDPredictions.Count == 0 && !_benchmarkMode && wideCropEnabled && prepareWideBox.HasValue)
                 {
+                    long nowWideTicks = Stopwatch.GetTimestamp();
                     bool recentlyLostCloseTarget = engaged
                         && _lastCloseTargetTicks > 0
-                        && ((Stopwatch.GetTimestamp() - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 450.0;
+                        && ((nowWideTicks - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 800.0;
 
-                    if (reticleRed || recentlyLostCloseTarget)
+                    // Proactive wide-crop probe when engaged (65ms cadence saves >60% GPU when holding angles,
+                    // while reticleRed and recentlyLostCloseTarget trigger immediately on 0ms).
+                    bool engagedWideProbe = engaged
+                        && (_lastEngagedWideCropTicks == 0
+                            || ((nowWideTicks - _lastEngagedWideCropTicks) * 1000.0 / Stopwatch.Frequency) >= 65.0);
+
+                    if (reticleRed || recentlyLostCloseTarget || engagedWideProbe)
                     {
+                        _lastEngagedWideCropTicks = nowWideTicks;
+
+                        // Preserve the true 1:1 320x320 frame in a reusable buffer (avoids multi-MB LOH allocs per frame).
+                        if (reticleRed && AimSettings.AutoCaptureRedMiss)
+                        {
+                            if (_reusableReticleSnapshot == null || _reusableReticleSnapshot.Length != inputArray.Length)
+                            {
+                                _reusableReticleSnapshot = new float[inputArray.Length];
+                            }
+                            Array.Copy(inputArray, _reusableReticleSnapshot, inputArray.Length);
+                            primaryReticleSnapshot = _reusableReticleSnapshot;
+                        }
+
                         Rectangle wideBox = prepareWideBox.Value;
                         if (_captureManager.CaptureScaledRegionToFloat(wideBox, inputArray, IMAGE_SIZE))
                         {
@@ -1097,6 +1566,12 @@ namespace Korvus.AILogic
                             var wideTensor = wideResults[0].AsTensor<float>();
                             if (wideTensor != null)
                             {
+                                float wideMinConf = reticleRed
+                                    ? MathF.Min(minConfidence, 0.30f)
+                                    : (recentlyLostCloseTarget
+                                        ? MathF.Max(0.35f, minConfidence - 0.10f)
+                                        : MathF.Max(0.42f, minConfidence - 0.05f));
+
                                 var widePreds = PredictionFilter.CreatePredictions(
                                     wideTensor,
                                     wideBox,
@@ -1104,50 +1579,131 @@ namespace Korvus.AILogic
                                     NUM_DETECTIONS,
                                     NUM_CLASSES,
                                     _modelClasses,
-                                    AimSettings.MinimumConfidence,
-                                    AimSettings.TargetClass,
+                                    wideMinConf,
+                                    selectedClass,
                                     0f,
                                     IMAGE_SIZE,
                                     0f,
                                     IMAGE_SIZE,
-                                    applySmartFilter: AimSettings.SmartTargetFilter,
-                                    maskWeaponZone: AimSettings.MaskWeaponZone,
+                                    applySmartFilter: smartFilter,
+                                    maskWeaponZone: maskWeapon,
                                     circularFov: false,
-                                    maskThirdPersonSelf: AimSettings.ThirdPersonSupport,
+                                    maskThirdPersonSelf: maskThirdPersonSelf,
                                     reuseRawBuffer: _reusableWideRawPredictions,
-                                    reuseOutputBuffer: _reusableWidePredictions);
+                                    reuseOutputBuffer: _reusableWidePredictions,
+                                    allowCloseRangeFullFrame: true,
+                                    horizontalStretchFactor: horizontalStretch);
 
+                                float halfImgWide = IMAGE_SIZE * 0.5f;
                                 for (int i = 0; i < widePreds.Count; i++)
                                 {
-                                    KDPredictions.Add(AimProcessingDecisions.UnscaleWideCropPrediction(
-                                        widePreds[i], IMAGE_SIZE, wideBox, detectionBox));
+                                    if (filterBlueAllies &&
+                                        EnemyReticleDetector.DetectAboveBoxNameplate(inputArray, IMAGE_SIZE, widePreds[i].Rectangle, horizontalStretch) == NameplateState.AllyBlue)
+                                    {
+                                        continue;
+                                    }
+
+                                    Prediction unscaled = AimProcessingDecisions.UnscaleWideCropPrediction(
+                                        widePreds[i], IMAGE_SIZE, wideBox, detectionBox);
+
+                                    // When red reticle lowered the wide-crop threshold below minConfidence,
+                                    // reject low-confidence side detections that do not touch/cover the center reticle.
+                                    if (reticleRed && unscaled.Confidence < minConfidence)
+                                    {
+                                        var ur = unscaled.Rectangle;
+                                        bool coversCenter = halfImgWide >= (ur.Left - 22f) && halfImgWide <= (ur.Right + 22f) &&
+                                                            halfImgWide >= (ur.Top - 22f) && halfImgWide <= (ur.Bottom + 22f);
+                                        if (!coversCenter)
+                                            continue;
+                                    }
+
+                                    KDPredictions.Add(unscaled);
                                 }
+                                usedWideCrop = KDPredictions.Count > 0;
                             }
                         }
                     }
                 }
 
+                if (!_benchmarkMode && reticleRed)
+                {
+                    RedReticleMissTracker.Shared.RecordRedReticleFrame(
+                        Path.GetFileName(_modelPath),
+                        hadYoloDetection: KDPredictions.Count > 0);
+                }
+
                 if (KDPredictions.Count == 0)
                 {
+                    LogAimDiag($"{_diagReticleInfo}; {_diagDetectionInfo}; wideUsed={usedWideCrop}; engaged={engaged} -> NO TARGET");
+                    if (!_benchmarkMode && reticleRed)
+                    {
+                        MaybeAutoCaptureRedReticleMiss(primaryReticleSnapshot ?? inputArray, IMAGE_SIZE, reticleResult);
+                    }
+                    else
+                    {
+                        _redReticleNoBoxSinceTicks = 0;
+                    }
+
+                    if (!_benchmarkMode && engaged)
+                    {
+                        Prediction? extrapolated = _targetLock.SelectTarget(null, KDPredictions, IMAGE_SIZE, AimSettings.StrafeLeadMs);
+                        if (extrapolated.HasValue)
+                        {
+                            _lastTargetBoxHeightPx = extrapolated.Value.Rectangle.Height;
+                            UpdateDetectionBox(extrapolated.Value, detectionBox);
+                            _reusableSinglePrediction.Clear();
+                            _reusableSinglePrediction.Add(extrapolated.Value);
+                            UpdateFrameDetections(_reusableSinglePrediction, extrapolated.Value, detectionBox);
+                            return extrapolated;
+                        }
+                    }
+
+                    // Preserve _lastTargetBoxHeightPx briefly (< 250ms) when red reticle is active so Auto-Burst stays smooth.
+                    if (!reticleRed)
+                        _lastTargetBoxHeightPx = 0f;
+                    _lastTargetUsedWideCrop = false;
                     _lastFrameDetections.Clear();
                     SaveFrame(frame);
                     return null;
                 }
 
+                _redReticleNoBoxSinceTicks = 0;
+                _lastRealDetectionTicks = Stopwatch.GetTimestamp();
+
                 Prediction? bestCandidate = null;
                 double bestScore = double.MaxValue;
+                bool bestCoversRedCenter = false;
                 bool threatPriority = AimSettings.ThreatTargetPriority;
 
                 using (Benchmark("LinearSearch"))
                 {
+                    float halfImg = IMAGE_SIZE * 0.5f;
                     for (int i = 0; i < KDPredictions.Count; i++)
                     {
                         var p = KDPredictions[i];
                         double score = AimProcessingDecisions.ComputeTargetPriorityScore(p, IMAGE_SIZE, threatPriority);
+                        bool coversCenter = false;
+                        if (!_benchmarkMode && reticleRed)
+                        {
+                            var r = p.Rectangle;
+                            if (halfImg >= r.Left && halfImg <= r.Right && halfImg >= r.Top && halfImg <= r.Bottom)
+                            {
+                                // Always lock onto the enemy directly under the confirmed red reticle dot.
+                                score -= 120.0;
+                                coversCenter = true;
+                            }
+                        }
+                        if (!_benchmarkMode && !usedWideCrop &&
+                            i < _reusableNameplates.Count &&
+                            _reusableNameplates[i] == NameplateState.EnemyRed)
+                        {
+                            score -= 45.0;
+                        }
                         if (score < bestScore)
                         {
                             bestScore = score;
                             bestCandidate = p;
+                            bestCoversRedCenter = coversCenter;
                         }
                     }
                 }
@@ -1160,7 +1716,12 @@ namespace Korvus.AILogic
                 Prediction? finalTarget;
                 if (engaged)
                 {
-                    finalTarget = _targetLock.SelectTarget(bestCandidate, KDPredictions);
+                    finalTarget = _targetLock.SelectTarget(
+                        bestCandidate,
+                        KDPredictions,
+                        IMAGE_SIZE,
+                        AimSettings.StrafeLeadMs,
+                        forcePreferBestCandidate: reticleRed && bestCoversRedCenter);
                 }
                 else
                 {
@@ -1170,17 +1731,23 @@ namespace Korvus.AILogic
 
                 if (finalTarget.HasValue)
                 {
-                    if (finalTarget.Value.Rectangle.Height >= IMAGE_SIZE * 0.34f)
+                    LogAimDiag($"{_diagReticleInfo}; {_diagDetectionInfo}; wideUsed={usedWideCrop}; engaged={engaged}; TARGET conf={finalTarget.Value.Confidence:F2} rect={finalTarget.Value.Rectangle} class={finalTarget.Value.ClassName}");
+                    _lastTargetBoxHeightPx = finalTarget.Value.Rectangle.Height;
+                    _lastTargetUsedWideCrop = usedWideCrop;
+                    if (_lastTargetBoxHeightPx >= IMAGE_SIZE * 0.34f)
                     {
                         _lastCloseTargetTicks = Stopwatch.GetTimestamp();
                     }
 
                     UpdateDetectionBox(finalTarget.Value, detectionBox);
                     UpdateFrameDetections(KDPredictions, finalTarget.Value, detectionBox);
+                    TrySaveDiagFrame(frame);
                     SaveFrame(frame, finalTarget);
                     return finalTarget;
                 }
 
+                _lastTargetBoxHeightPx = 0f;
+                _lastTargetUsedWideCrop = false;
                 _lastFrameDetections.Clear();
                 return null;
             }
@@ -1275,6 +1842,7 @@ namespace Korvus.AILogic
             int originalDetections = NUM_DETECTIONS;
             InferenceSession? originalSession = _onnxModel;
             List<string>? originalOutputNames = _outputNames;
+            FileStream? originalModelLockStream = _modelLockStream;
             bool originalUsingAccelerator = _usingAccelerator;
             bool originalSizeChangePending;
 
@@ -1320,7 +1888,7 @@ namespace Korvus.AILogic
                     ConfigureBenchmarkImageSize(size);
                     if (i > 0 || size != originalImageSize)
                     {
-                        ReloadBenchmarkModelSession(originalSession);
+                        ReloadBenchmarkModelSession(originalSession, originalModelLockStream);
                     }
 
                     progress?.Report(new PerformanceBenchmarkProgress(
@@ -1370,6 +1938,7 @@ namespace Korvus.AILogic
                             originalDetections,
                             originalSession,
                             originalOutputNames,
+                            originalModelLockStream,
                             originalUsingAccelerator);
                     }
                 }
@@ -1429,7 +1998,7 @@ namespace Korvus.AILogic
             }
         }
 
-        private async Task RunBenchmarkWarmupAsync(
+        private Task RunBenchmarkWarmupAsync(
             CancellationToken cancellationToken,
             IProgress<PerformanceBenchmarkProgress>? progress,
             int stepIndex,
@@ -1446,7 +2015,7 @@ namespace Korvus.AILogic
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var frameStopwatch = Stopwatch.StartNew();
-                await GetClosestPrediction(useMousePosition: false);
+                GetClosestPrediction(useMousePosition: false);
                 frameStopwatch.Stop();
 
                 if (_lastPredictionRanInference)
@@ -1483,6 +2052,8 @@ namespace Korvus.AILogic
                     break;
                 }
             }
+
+            return Task.CompletedTask;
         }
 
         private static bool IsBenchmarkWarmupStable(IReadOnlyCollection<double> recentFrameTimes)
@@ -1509,12 +2080,15 @@ namespace Korvus.AILogic
             int originalDetections,
             InferenceSession? originalSession,
             List<string>? originalOutputNames,
+            FileStream? originalModelLockStream,
             bool originalUsingAccelerator)
         {
             InferenceSession? benchmarkSession = _onnxModel;
+            FileStream? benchmarkLockStream = _modelLockStream;
             ConfigureBenchmarkImageSize(originalImageSize);
             _onnxModel = originalSession;
             _outputNames = originalOutputNames;
+            _modelLockStream = originalModelLockStream;
             _usingAccelerator = originalUsingAccelerator;
             NUM_DETECTIONS = originalDetections;
 
@@ -1523,22 +2097,34 @@ namespace Korvus.AILogic
                 benchmarkSession?.Dispose();
             }
 
+            if (!ReferenceEquals(benchmarkLockStream, originalModelLockStream))
+            {
+                benchmarkLockStream?.Dispose();
+            }
+
             if (_onnxModel == null || _outputNames == null)
             {
                 throw new InvalidOperationException("Original model session was unavailable after benchmark.");
             }
         }
 
-        private void ReloadBenchmarkModelSession(InferenceSession? preservedSession)
+        private void ReloadBenchmarkModelSession(InferenceSession? preservedSession, FileStream? preservedLockStream)
         {
             InferenceSession? previousSession = _onnxModel;
+            FileStream? previousLockStream = _modelLockStream;
             OnnxModelLoadResult loadedModel = OnnxModelSessionFactory.Load(_modelPath, _usingAccelerator);
             _onnxModel = loadedModel.Session;
             _outputNames = loadedModel.OutputNames;
+            _modelLockStream = loadedModel.ModelLockStream;
 
             if (!ReferenceEquals(previousSession, preservedSession))
             {
                 previousSession?.Dispose();
+            }
+
+            if (!ReferenceEquals(previousLockStream, preservedLockStream))
+            {
+                previousLockStream?.Dispose();
             }
         }
 
@@ -1569,7 +2155,7 @@ namespace Korvus.AILogic
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var frameStopwatch = Stopwatch.StartNew();
-                await GetClosestPrediction(useMousePosition: false);
+                GetClosestPrediction(useMousePosition: false);
                 frameStopwatch.Stop();
                 bool ranInference = _lastPredictionRanInference;
 
@@ -1675,26 +2261,55 @@ namespace Korvus.AILogic
                 int height = frame.Height;
                 if (width <= 0 || height <= 0) return;
 
+                if (AimSettings.DeduplicateCapturedFrames)
+                {
+                    ulong frameHash = TrainingCaptureHelper.ComputeDHash64(frame);
+                    if (TrainingCaptureHelper.IsNearDuplicate(frameHash, _recentSavedFrameHashes, maxHammingDistance: 6))
+                        return;
+
+                    _recentSavedFrameHashes.Enqueue(frameHash);
+                    while (_recentSavedFrameHashes.Count > 32)
+                        _recentSavedFrameHashes.Dequeue();
+                }
+
                 lastSavedTime = DateTime.Now;
                 string uuid = Guid.NewGuid().ToString();
-                string imagePath = Path.Combine("bin", "images", $"{uuid}.jpg");
+                string imagesDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "images");
+                Directory.CreateDirectory(imagesDir);
+                string imagePath = Path.Combine(imagesDir, $"{uuid}.jpg");
 
                 frame.Save(imagePath, ImageFormat.Jpeg);
 
                 if (AimSettings.AutoLabelData && DoLabel.HasValue)
                 {
-                    var labelPath = Path.Combine("bin", "labels", $"{uuid}.txt");
+                    // Intersect with saved image bounds [0..width, 0..height] so unscaled Wide-Crop boxes stay valid YOLO labels.
+                    var rect = DoLabel.Value.Rectangle;
+                    float x0 = Math.Clamp(rect.Left, 0f, width);
+                    float y0 = Math.Clamp(rect.Top, 0f, height);
+                    float x1 = Math.Clamp(rect.Right, 0f, width);
+                    float y1 = Math.Clamp(rect.Bottom, 0f, height);
+                    float clippedW = x1 - x0;
+                    float clippedH = y1 - y0;
 
-                    float x = Math.Clamp((DoLabel.Value.Rectangle.X + DoLabel.Value.Rectangle.Width / 2f) / width, 0f, 1f);
-                    float y = Math.Clamp((DoLabel.Value.Rectangle.Y + DoLabel.Value.Rectangle.Height / 2f) / height, 0f, 1f);
-                    float labelWidth = Math.Clamp(DoLabel.Value.Rectangle.Width / width, 0f, 1f);
-                    float labelHeight = Math.Clamp(DoLabel.Value.Rectangle.Height / height, 0f, 1f);
+                    if (clippedW >= 2f && clippedH >= 2f)
+                    {
+                        string labelsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "labels");
+                        Directory.CreateDirectory(labelsDir);
+                        var labelPath = Path.Combine(labelsDir, $"{uuid}.txt");
 
-                    string yoloLine = string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"{DoLabel.Value.ClassId} {x:F6} {y:F6} {labelWidth:F6} {labelHeight:F6}");
-                    File.WriteAllText(labelPath, yoloLine);
+                        float x = Math.Clamp((x0 + clippedW * 0.5f) / width, 0f, 1f);
+                        float y = Math.Clamp((y0 + clippedH * 0.5f) / height, 0f, 1f);
+                        float labelWidth = Math.Clamp(clippedW / width, 0f, 1f);
+                        float labelHeight = Math.Clamp(clippedH / height, 0f, 1f);
+
+                        string yoloLine = string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{DoLabel.Value.ClassId} {x:F6} {y:F6} {labelWidth:F6} {labelHeight:F6}");
+                        File.WriteAllText(labelPath, yoloLine);
+                    }
                 }
+
+                MaybeEnforceCaptureDiskQuota();
             }
             catch (ArgumentException)
             {
@@ -1708,6 +2323,249 @@ namespace Korvus.AILogic
 
         #endregion Screen Capture
 
+        public async Task<(bool Ok, string Summary, string? ImagePath)> CaptureDiagnosticMissFrameAsync()
+        {
+            if (_disposed || _onnxModel == null || _outputNames == null)
+                return (false, "Nenhum modelo ONNX carregado.", null);
+
+            bool acquired = await _inferenceGate.WaitAsync(1000);
+            if (!acquired)
+                return (false, "Motor ocupado; tente novamente.", null);
+
+            IDisposableReadOnlyCollection<DisposableNamedOnnxValue>? results = null;
+            try
+            {
+                int imgSize = IMAGE_SIZE;
+                Rectangle detectionBox = CreateDetectionBox(useMousePosition: true);
+                float[] inputBuf = new float[3 * imgSize * imgSize];
+
+                if (!_captureManager.CaptureToFloat(detectionBox, inputBuf, imgSize, allowStaleCache: true, needBitmap: true, out Bitmap? frame) || frame == null)
+                    return (false, "Falha ao capturar frame da tela.", null);
+
+                var tensor = new DenseTensor<float>(inputBuf, new[] { 1, 3, imgSize, imgSize });
+                var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor("images", tensor) };
+
+                long t0 = Stopwatch.GetTimestamp();
+                results = _onnxModel.Run(inputs, _outputNames, _modeloptions);
+                double inferMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                Tensor<float>? outputTensor = results[0].AsTensor<float>();
+                if (outputTensor == null)
+                    return (false, "Inferência retornou tensor nulo.", null);
+
+                float maxRawConf = 0f;
+                var rawCandidates = new List<Prediction>(32);
+                for (int i = 0; i < NUM_DETECTIONS; i++)
+                {
+                    float xc = outputTensor[0, 0, i];
+                    float yc = outputTensor[0, 1, i];
+                    float w = outputTensor[0, 2, i];
+                    float h = outputTensor[0, 3, i];
+                    if (w <= 0f || h <= 0f) continue;
+
+                    int bestClassId = 0;
+                    float bestConf = 0f;
+                    if (NUM_CLASSES == 1)
+                    {
+                        bestConf = outputTensor[0, 4, i];
+                    }
+                    else
+                    {
+                        for (int c = 0; c < NUM_CLASSES; c++)
+                        {
+                            float conf = outputTensor[0, 4 + c, i];
+                            if (conf > bestConf) { bestConf = conf; bestClassId = c; }
+                        }
+                    }
+
+                    if (bestConf > maxRawConf)
+                        maxRawConf = bestConf;
+
+                    if (bestConf >= 0.15f)
+                    {
+                        rawCandidates.Add(new Prediction
+                        {
+                            Rectangle = new RectangleF(xc - w / 2f, yc - h / 2f, w, h),
+                            Confidence = bestConf,
+                            ClassId = bestClassId,
+                            ClassName = _modelClasses.GetValueOrDefault(bestClassId, $"Class_{bestClassId}"),
+                            CenterXTranslated = xc / imgSize,
+                            CenterYTranslated = yc / imgSize,
+                            ScreenCenterX = detectionBox.Left + xc,
+                            ScreenCenterY = detectionBox.Top + yc
+                        });
+                    }
+                }
+
+                var kept = rawCandidates.Count > 1
+                    ? PredictionFilter.ApplyNonMaxSuppression(rawCandidates, iouThreshold: 0.45f, maxDetections: 10)
+                    : rawCandidates;
+
+                string diagDir = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "diagnostics");
+                System.IO.Directory.CreateDirectory(diagDir);
+
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", System.Globalization.CultureInfo.InvariantCulture);
+                string pngPath = System.IO.Path.Combine(diagDir, $"miss_{stamp}.png");
+                string txtPath = System.IO.Path.Combine(diagDir, $"miss_{stamp}.txt");
+
+                using (var clone = (Bitmap)frame.Clone())
+                {
+                    clone.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"Timestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                sb.AppendLine($"Model: {System.IO.Path.GetFileName(_modelPath)} ({imgSize}x{imgSize}, {inferMs:F1}ms)");
+                sb.AppendLine($"MinConfidence: {AimSettings.MinimumConfidence:P0} | FOV: {AimSettings.FovSize:F0} | SmartFilter: {AimSettings.SmartTargetFilter}");
+                sb.AppendLine($"MaxRawConfidence: {maxRawConf:P1} | RawDetections(>=15%): {kept.Count}");
+                sb.AppendLine();
+                for (int i = 0; i < kept.Count; i++)
+                {
+                    var p = kept[i];
+                    float ar = p.Rectangle.Height > 0 ? p.Rectangle.Width / p.Rectangle.Height : 0f;
+                    float cx = p.Rectangle.X + p.Rectangle.Width * 0.5f;
+                    float cy = p.Rectangle.Y + p.Rectangle.Height * 0.5f;
+                    sb.AppendLine(string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"#{i + 1}: {p.ClassName} conf={p.Confidence:P1} box=({p.Rectangle.Width:F1}x{p.Rectangle.Height:F1} ar={ar:F2}) center=({cx:F0},{cy:F0})"));
+                }
+
+                System.IO.File.WriteAllText(txtPath, sb.ToString(), System.Text.Encoding.UTF8);
+                MaybeEnforceCaptureDiskQuota(force: true);
+
+                string summary = string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"Miss salvo • top raw {maxRawConf * 100f:F0}% ({kept.Count} cx)");
+                return (true, summary, pngPath);
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Erro ao salvar diagnóstico: {ex.Message}", null);
+            }
+            finally
+            {
+                results?.Dispose();
+                _inferenceGate.Release();
+            }
+        }
+
+        private void MaybeAutoCaptureRedReticleMiss(float[] chwInput, int imageSize, ReticleDetectionResult reticle)
+        {
+            if (!AimSettings.AutoCaptureRedMiss || _suppressOutputActions)
+                return;
+
+            long now = Stopwatch.GetTimestamp();
+            if (_redReticleNoBoxSinceTicks == 0)
+            {
+                _redReticleNoBoxSinceTicks = now;
+                return;
+            }
+
+            double redDurationMs = (now - _redReticleNoBoxSinceTicks) * 1000.0 / Stopwatch.Frequency;
+            if (redDurationMs < 150.0)
+                return;
+
+            double sinceLastSaveMs = _lastAutoMissSaveTicks > 0
+                ? (now - _lastAutoMissSaveTicks) * 1000.0 / Stopwatch.Frequency
+                : double.MaxValue;
+            if (sinceLastSaveMs < 5000.0)
+                return;
+
+            _lastAutoMissSaveTicks = now;
+            _redReticleNoBoxSinceTicks = 0;
+
+            float[] snapshot = new float[chwInput.Length];
+            Array.Copy(chwInput, snapshot, chwInput.Length);
+            string modelName = Path.GetFileName(_modelPath);
+            float minConf = AimSettings.MinimumConfidence;
+
+            _ = Task.Run(() => SaveAutoRedMissSnapshot(snapshot, imageSize, modelName, minConf, reticle));
+        }
+
+        private static unsafe void SaveAutoRedMissSnapshot(
+            float[] chwRgb,
+            int imageSize,
+            string modelName,
+            float minConf,
+            ReticleDetectionResult reticle)
+        {
+            try
+            {
+                string diagDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "diagnostics");
+                Directory.CreateDirectory(diagDir);
+
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+                string pngPath = Path.Combine(diagDir, $"autored_{stamp}.png");
+                string txtPath = Path.Combine(diagDir, $"autored_{stamp}.txt");
+
+                int plane = imageSize * imageSize;
+                using (var bmp = new Bitmap(imageSize, imageSize, PixelFormat.Format24bppRgb))
+                {
+                    var bd = bmp.LockBits(new Rectangle(0, 0, imageSize, imageSize), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+                    try
+                    {
+                        byte* scan = (byte*)bd.Scan0;
+                        int stride = bd.Stride;
+                        for (int y = 0; y < imageSize; y++)
+                        {
+                            byte* row = scan + (long)y * stride;
+                            int rowOffset = y * imageSize;
+                            for (int x = 0; x < imageSize; x++)
+                            {
+                                int idx = rowOffset + x;
+                                row[x * 3] = (byte)Math.Clamp((int)MathF.Round(chwRgb[plane * 2 + idx] * 255f), 0, 255);
+                                row[x * 3 + 1] = (byte)Math.Clamp((int)MathF.Round(chwRgb[plane + idx] * 255f), 0, 255);
+                                row[x * 3 + 2] = (byte)Math.Clamp((int)MathF.Round(chwRgb[idx] * 255f), 0, 255);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        bmp.UnlockBits(bd);
+                    }
+                    bmp.Save(pngPath, ImageFormat.Png);
+                }
+
+                string info = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Auto-Capture Red Reticle Miss (150ms+ sem caixa YOLO)\nTimestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}\nModel: {modelName} ({imageSize}x{imageSize})\nMinConf: {minConf:P0}\nReticle: {reticle.State} (Halo1P={reticle.IsFirstPersonHalo}, CorePx={reticle.CoreColorPixels}, RingRatio={reticle.RingColorRatio:F2})\n");
+                File.WriteAllText(txtPath, info, System.Text.Encoding.UTF8);
+
+                Interlocked.Increment(ref AutoMissCaptureCount);
+                MaybeEnforceCaptureDiskQuota();
+            }
+            catch
+            {
+            }
+        }
+
+        private static void MaybeEnforceCaptureDiskQuota(bool force = false)
+        {
+            double quotaMb = AimSettings.CaptureDiskQuotaMb;
+            if (quotaMb <= 0.0)
+                return;
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            int count = Interlocked.Increment(ref _savedCapturesSinceQuotaCheck);
+            double elapsedSec = _lastQuotaCheckTicks > 0
+                ? (nowTicks - _lastQuotaCheckTicks) / (double)Stopwatch.Frequency
+                : double.MaxValue;
+
+            if (!force && count < 10 && elapsedSec < 15.0)
+                return;
+
+            Interlocked.Exchange(ref _savedCapturesSinceQuotaCheck, 0);
+            Volatile.Write(ref _lastQuotaCheckTicks, nowTicks);
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            _ = Task.Run(() => TrainingCaptureHelper.EnforceDiskQuota(
+                new (string, string?)[]
+                {
+                    (Path.Combine(baseDir, "bin", "images"), Path.Combine(baseDir, "bin", "labels")),
+                    (Path.Combine(baseDir, "bin", "diagnostics"), null)
+                },
+                quotaMb));
+        }
+
         private void StopAiLoop()
         {
             _isAiLoopRunning = false;
@@ -1718,8 +2576,8 @@ namespace Korvus.AILogic
                 Task? loopTask = _aiLoopTask;
                 if (loopTask != null && !loopTask.Wait(TimeSpan.FromSeconds(5)))
                 {
-                    Log(LogLevel.Warning, "AI loop is still stopping; waiting before disposing model resources.");
-                    loopTask.Wait();
+                    if (!loopTask.Wait(TimeSpan.FromSeconds(10)))
+                        Log(LogLevel.Warning, "AI loop did not stop within 15s; detaching and continuing disposal.");
                 }
             }
             catch (AggregateException ex) when (ex.InnerExceptions.All(inner => inner is OperationCanceledException))
@@ -1750,10 +2608,13 @@ namespace Korvus.AILogic
             }
 
             StopAiLoop();
+            DisplayManager.DisplayChanged -= OnDisplayChanged;
+            RedReticleMissTracker.Shared.Flush();
             PrintBenchmarks();
             _captureManager.Dispose();
 
             _reusableInputArray = null;
+            _reusableReticleSnapshot = null;
             _reusableInputs = null;
             _onnxModel?.Dispose();
             _modelLockStream?.Dispose();

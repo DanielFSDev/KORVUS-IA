@@ -13,7 +13,7 @@ namespace AILogic
 
         private double _x, _y, _vx, _vy;
 
-        private double _p00 = 1.0, _p11 = 1.0, _p22 = 1.0, _p33 = 1.0;
+        private double _p00 = 1.0, _p11 = 1.0;
 
         private const double ProcessNoise = 0.1;
         private const double MeasurementNoise = 0.5;
@@ -45,8 +45,6 @@ namespace AILogic
 
             _p00 += ProcessNoise;
             _p11 += ProcessNoise;
-            _p22 += ProcessNoise * 10;
-            _p33 += ProcessNoise * 10;
 
             double innovationX = detection.X - predictedX;
             double innovationY = detection.Y - predictedY;
@@ -100,7 +98,7 @@ namespace AILogic
         public void Reset()
         {
             _x = _y = _vx = _vy = 0;
-            _p00 = _p11 = _p22 = _p33 = 1.0;
+            _p00 = _p11 = 1.0;
             _initialized = false;
         }
     }
@@ -117,6 +115,7 @@ namespace AILogic
 
         private DateTime _lastUpdateTime;
         private const double Alpha = 0.5;
+        private const double MaxVelocity = 5000.0;
 
         private double _emaX, _emaY;
         private double _velocityX, _velocityY;
@@ -157,6 +156,10 @@ namespace AILogic
             _velocityX = Alpha * newVelocityX + (1.0 - Alpha) * _velocityX;
             _velocityY = Alpha * newVelocityY + (1.0 - Alpha) * _velocityY;
 
+            // Target-switch jumps must never project the estimate thousands of px away.
+            _velocityX = Math.Clamp(_velocityX, -MaxVelocity, MaxVelocity);
+            _velocityY = Math.Clamp(_velocityY, -MaxVelocity, MaxVelocity);
+
             _prevX = _emaX;
             _prevY = _emaY;
             _lastUpdateTime = now;
@@ -189,16 +192,20 @@ namespace AILogic
     internal class ShalloePredictionV2
     {
 
-        private static List<int> _velocityXHistory = new(5);
-        private static List<int> _velocityYHistory = new(5);
+        private readonly List<int> _velocityXHistory = new(5);
+        private readonly List<int> _velocityYHistory = new(5);
 
-        private static int _prevX = 0;
-        private static int _prevY = 0;
-        private static bool _initialized = false;
+        private int _prevX = 0;
+        private int _prevY = 0;
+        private bool _initialized = false;
 
         private const int MaxHistorySize = 5;
 
-        public static void UpdatePosition(int targetX, int targetY)
+        // Screen-space jump larger than this is treated as a target switch, so the
+        // previous target's velocity history never contaminates the new target's lead.
+        private const int TargetSwitchJumpPx = 400;
+
+        public void UpdatePosition(int targetX, int targetY)
         {
             if (!_initialized)
             {
@@ -208,8 +215,17 @@ namespace AILogic
                 return;
             }
 
-            int velocityX = targetX - _prevX;
-            int velocityY = targetY - _prevY;
+            int dx = targetX - _prevX;
+            int dy = targetY - _prevY;
+            if (dx > TargetSwitchJumpPx || dx < -TargetSwitchJumpPx ||
+                dy > TargetSwitchJumpPx || dy < -TargetSwitchJumpPx)
+            {
+                Reset();
+                _prevX = targetX;
+                _prevY = targetY;
+                _initialized = true;
+                return;
+            }
 
             if (_velocityXHistory.Count >= MaxHistorySize)
             {
@@ -217,14 +233,14 @@ namespace AILogic
                 _velocityYHistory.RemoveAt(0);
             }
 
-            _velocityXHistory.Add(velocityX);
-            _velocityYHistory.Add(velocityY);
+            _velocityXHistory.Add(dx);
+            _velocityYHistory.Add(dy);
 
             _prevX = targetX;
             _prevY = targetY;
         }
 
-        public static int GetSPX()
+        public int GetSPX()
         {
             if (!_initialized || _velocityXHistory.Count == 0)
             {
@@ -233,11 +249,11 @@ namespace AILogic
 
             double leadMultiplier = AimSettings.ShalloeLeadMultiplier;
 
-            double avgVelocity = _velocityXHistory.Average();
+            double avgVelocity = Average(_velocityXHistory);
             return (int)(_prevX + avgVelocity * leadMultiplier);
         }
 
-        public static int GetSPY()
+        public int GetSPY()
         {
             if (!_initialized || _velocityYHistory.Count == 0)
             {
@@ -246,11 +262,19 @@ namespace AILogic
 
             double leadMultiplier = AimSettings.ShalloeLeadMultiplier;
 
-            double avgVelocity = _velocityYHistory.Average();
+            double avgVelocity = Average(_velocityYHistory);
             return (int)(_prevY + avgVelocity * leadMultiplier);
         }
 
-        public static void Reset()
+        private static double Average(List<int> history)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < history.Count; i++)
+                sum += history[i];
+            return sum / history.Count;
+        }
+
+        public void Reset()
         {
             _velocityXHistory.Clear();
             _velocityYHistory.Clear();

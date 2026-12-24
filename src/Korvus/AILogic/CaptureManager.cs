@@ -36,6 +36,7 @@ namespace AILogic
         private const double FrameCacheTimeoutMs = 15.0;
 
         private float[]? _cachedFloatArray;
+        private float[]? _screenGrabScratch;
         private Rectangle _cachedFloatBounds;
         private double _lastFloatMs = double.NegativeInfinity;
 
@@ -69,25 +70,39 @@ namespace AILogic
             {
                 _displayChangesPending = true;
                 _consecutiveFailures = 0;
+                _cachedFloatArray = null;
+                _cachedFrameBounds = Rectangle.Empty;
+                _lastFloatMs = double.NegativeInfinity;
+                _lastFrameMs = double.NegativeInfinity;
             }
-            LogManager.Log(LogLevel.Info, "Display change detected. DirectX resources will be reinitialized.");
+            LogManager.Log(LogLevel.Info, $"Display change detected ({e.Bounds.Width}x{e.Bounds.Height}). DirectX resources will be reinitialized.");
         }
 
         public void HandlePendingDisplayChanges()
         {
+            bool shouldReinit;
             lock (_displayLock)
             {
-                if (!_displayChangesPending) return;
+                shouldReinit = _displayChangesPending;
+            }
 
-                try
+            if (!shouldReinit) return;
+
+            try
+            {
+                // Refresh display bounds outside _displayLock first so DXGI & overlays match the active mode.
+                DisplayManager.ForceRefresh();
+
+                lock (_displayLock)
                 {
+                    if (!_displayChangesPending) return;
                     InitializeDxgiDuplication();
                     _displayChangesPending = false;
                 }
-                catch (Exception ex)
-                {
-                    LogManager.Log(LogLevel.Error, $"Failed to handle pending display change: {ex.Message}");
-                }
+            }
+            catch (Exception ex)
+            {
+                LogManager.Log(LogLevel.Error, $"Failed to handle pending display change: {ex.Message}");
             }
         }
         #endregion
@@ -167,6 +182,7 @@ namespace AILogic
                                 LogManager.Log(LogLevel.Warning, $"Could not match display by name or bounds. Found a fallback index, {targetIndex}.");
                                 targetOutput1 = output.QueryInterface<IDXGIOutput1>();
                                 targetAdapter = adapter;
+                                output.Dispose();
                                 foundTarget = true;
                                 break;
                             }
@@ -294,7 +310,7 @@ namespace AILogic
             if (selectedMethod == "DirectX" && !_directXFailedPermanently)
                 return DirectXToFloat(detectionBox, result, imageSize, allowStaleCache, needBitmap, out bitmapForSaving, prepareWideBox);
 
-            return GdiToFloat(detectionBox, result, imageSize, needBitmap, out bitmapForSaving);
+            return GdiToFloat(detectionBox, result, imageSize, allowStaleCache, needBitmap, out bitmapForSaving);
         }
 
         private unsafe bool DirectXToFloat(Rectangle detectionBox, float[] result, int imageSize, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving, Rectangle? prepareWideBox = null)
@@ -307,14 +323,7 @@ namespace AILogic
 
             try
             {
-                lock (_displayLock)
-                {
-                    if (_displayChangesPending)
-                    {
-                        InitializeDxgiDuplication();
-                        _displayChangesPending = false;
-                    }
-                }
+                HandlePendingDisplayChanges();
 
                 if (_dxDevice == null || _dxDevice.ImmediateContext == null || _deskDuplication == null)
                 {
@@ -345,7 +354,7 @@ namespace AILogic
                     });
                 }
 
-                int timeout = _consecutiveFailures > 0 ? 5 : 8;
+                int timeout = _consecutiveFailures > 0 ? 2 : 4;
                 var result3 = _deskDuplication!.AcquireNextFrame((uint)timeout, out var frameInfo, out desktopResource);
 
                 if (result3 == Vortice.DXGI.ResultCode.WaitTimeout)
@@ -357,10 +366,16 @@ namespace AILogic
                 }
                 else if (result3 == Vortice.DXGI.ResultCode.DeviceRemoved || result3 == Vortice.DXGI.ResultCode.AccessLost)
                 {
+                    // Resolution/mode switch invalidates DXGI duplication immediately; schedule instant reinit & display refresh.
                     _consecutiveFailures++;
-                    if (_consecutiveFailures >= MAX_CONSECUTIVE_FAILURES)
-                        lock (_displayLock) { _displayChangesPending = true; }
-                    return ConvertCachedFrameToFloat(detectionBox, result, allowStaleCache, needBitmap, out bitmapForSaving);
+                    lock (_displayLock)
+                    {
+                        _displayChangesPending = true;
+                        _cachedFloatArray = null;
+                        _cachedFrameBounds = Rectangle.Empty;
+                        _lastFloatMs = double.NegativeInfinity;
+                    }
+                    return false;
                 }
                 else if (result3 != Result.Ok)
                 {
@@ -373,6 +388,25 @@ namespace AILogic
 
                 using (var screenTexture = desktopResource.QueryInterface<ID3D11Texture2D>())
                 {
+                    var texDesc = screenTexture.Description;
+                    int texWidth = (int)texDesc.Width;
+                    int texHeight = (int)texDesc.Height;
+
+                    if (texWidth > 0 && texHeight > 0 &&
+                        (texWidth != DisplayManager.ScreenWidth || texHeight != DisplayManager.ScreenHeight))
+                    {
+                        LogManager.Log(LogLevel.Info,
+                            $"DXGI surface size ({texWidth}x{texHeight}) differs from DisplayManager ({DisplayManager.ScreenWidth}x{DisplayManager.ScreenHeight}); syncing display.");
+                        lock (_displayLock)
+                        {
+                            _displayChangesPending = true;
+                            _cachedFloatArray = null;
+                            _cachedFrameBounds = Rectangle.Empty;
+                            _lastFloatMs = double.NegativeInfinity;
+                        }
+                        return false;
+                    }
+
                     int relLeft = detectionBox.Left - DisplayManager.ScreenLeft;
                     int relTop = detectionBox.Top - DisplayManager.ScreenTop;
                     int relRight = relLeft + w;
@@ -380,8 +414,8 @@ namespace AILogic
 
                     int srcLeft = Math.Max(relLeft, 0);
                     int srcTop = Math.Max(relTop, 0);
-                    int srcRight = Math.Min(relRight, DisplayManager.ScreenWidth);
-                    int srcBottom = Math.Min(relBottom, DisplayManager.ScreenHeight);
+                    int srcRight = Math.Min(relRight, texWidth);
+                    int srcBottom = Math.Min(relBottom, texHeight);
 
                     if (srcRight <= srcLeft || srcBottom <= srcTop ||
                         srcLeft != relLeft || srcTop != relTop || srcRight != relRight || srcBottom != relBottom)
@@ -406,7 +440,7 @@ namespace AILogic
 
                         if (wb.Width > 0 && wb.Height > 0 &&
                             wLeft >= 0 && wTop >= 0 &&
-                            wRight <= DisplayManager.ScreenWidth && wBottom <= DisplayManager.ScreenHeight)
+                            wRight <= texWidth && wBottom <= texHeight)
                         {
                             if (_wideStagingTex == null ||
                                 _wideStagingTex.Description.Width != wb.Width ||
@@ -460,7 +494,7 @@ namespace AILogic
                             {
                                 bmp.UnlockBits(bd);
                             }
-                            bitmapForSaving = bmp;
+                            bitmapForSaving = (Bitmap)bmp.Clone();
                             UpdateCacheBitmap(bmp, detectionBox);
                         }
                     }
@@ -470,7 +504,12 @@ namespace AILogic
                     }
                 }
 
-                StoreFloatCache(result, detectionBox);
+                // Only copy 1.23MB float cache when stale cache is actually enabled (benchmark/diagnostics),
+                // avoiding redundant per-frame RAM copies on every live gameplay frame.
+                if (allowStaleCache)
+                {
+                    StoreFloatCache(result, detectionBox);
+                }
                 return true;
             }
             catch (Exception e)
@@ -492,7 +531,7 @@ namespace AILogic
             }
         }
 
-        private unsafe bool GdiToFloat(Rectangle detectionBox, float[] result, int imageSize, bool needBitmap, out Bitmap? bitmapForSaving)
+        private unsafe bool GdiToFloat(Rectangle detectionBox, float[] result, int imageSize, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving)
         {
             bitmapForSaving = null;
 
@@ -529,11 +568,16 @@ namespace AILogic
 
                 if (needBitmap)
                 {
-                    bitmapForSaving = screenCaptureBitmap;
+                    bitmapForSaving = (Bitmap)screenCaptureBitmap.Clone();
                     UpdateCacheBitmap(screenCaptureBitmap, detectionBox);
                 }
 
-                StoreFloatCache(result, detectionBox);
+                // Only copy 1.23MB float cache when stale cache is actually enabled (benchmark/diagnostics),
+                // avoiding redundant per-frame RAM copies on every live gameplay frame.
+                if (allowStaleCache)
+                {
+                    StoreFloatCache(result, detectionBox);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -546,8 +590,11 @@ namespace AILogic
         public Bitmap? ScreenGrab(Rectangle detectionBox, bool allowStaleCache = false)
         {
             int w = detectionBox.Width;
-            float[] tmp = new float[3 * w * w];
-            if (CaptureToFloat(detectionBox, tmp, w, allowStaleCache, needBitmap: true, out Bitmap? bmp))
+            int h = detectionBox.Height;
+            int needed = 3 * w * h;
+            if (_screenGrabScratch == null || _screenGrabScratch.Length != needed)
+                _screenGrabScratch = new float[needed];
+            if (CaptureToFloat(detectionBox, _screenGrabScratch, w, allowStaleCache, needBitmap: true, out Bitmap? bmp))
                 return bmp;
             return null;
         }
@@ -663,6 +710,7 @@ namespace AILogic
             }
 
             fixed (float* dest = result)
+            fixed (float* lut = _byteToFloatLut)
             {
                 float* rPtr = dest;
                 float* gPtr = dest + plane;
@@ -698,9 +746,9 @@ namespace AILogic
                         byte* p11 = row1 + ox1;
 
                         int idx = rowStart + x;
-                        bPtr[idx] = (_byteToFloatLut[p00[0]] * w00) + (_byteToFloatLut[p10[0]] * w10) + (_byteToFloatLut[p01[0]] * w01) + (_byteToFloatLut[p11[0]] * w11);
-                        gPtr[idx] = (_byteToFloatLut[p00[1]] * w00) + (_byteToFloatLut[p10[1]] * w10) + (_byteToFloatLut[p01[1]] * w01) + (_byteToFloatLut[p11[1]] * w11);
-                        rPtr[idx] = (_byteToFloatLut[p00[2]] * w00) + (_byteToFloatLut[p10[2]] * w10) + (_byteToFloatLut[p01[2]] * w01) + (_byteToFloatLut[p11[2]] * w11);
+                        bPtr[idx] = (lut[p00[0]] * w00) + (lut[p10[0]] * w10) + (lut[p01[0]] * w01) + (lut[p11[0]] * w11);
+                        gPtr[idx] = (lut[p00[1]] * w00) + (lut[p10[1]] * w10) + (lut[p01[1]] * w01) + (lut[p11[1]] * w11);
+                        rPtr[idx] = (lut[p00[2]] * w00) + (lut[p10[2]] * w10) + (lut[p01[2]] * w01) + (lut[p11[2]] * w11);
                     }
                 }
             }
@@ -717,6 +765,7 @@ namespace AILogic
             int plane = imageSize * imageSize;
 
             fixed (float* dest = result)
+            fixed (float* lut = _byteToFloatLut)
             {
                 float* rPtr = dest;
                 float* gPtr = dest + plane;
@@ -733,29 +782,29 @@ namespace AILogic
                         int idx = rowStart + xi;
                         byte* p = row + xi * 4;
 
-                        bPtr[idx] = _byteToFloatLut[p[0]];
-                        gPtr[idx] = _byteToFloatLut[p[1]];
-                        rPtr[idx] = _byteToFloatLut[p[2]];
+                        bPtr[idx] = lut[p[0]];
+                        gPtr[idx] = lut[p[1]];
+                        rPtr[idx] = lut[p[2]];
 
-                        bPtr[idx + 1] = _byteToFloatLut[p[4]];
-                        gPtr[idx + 1] = _byteToFloatLut[p[5]];
-                        rPtr[idx + 1] = _byteToFloatLut[p[6]];
+                        bPtr[idx + 1] = lut[p[4]];
+                        gPtr[idx + 1] = lut[p[5]];
+                        rPtr[idx + 1] = lut[p[6]];
 
-                        bPtr[idx + 2] = _byteToFloatLut[p[8]];
-                        gPtr[idx + 2] = _byteToFloatLut[p[9]];
-                        rPtr[idx + 2] = _byteToFloatLut[p[10]];
+                        bPtr[idx + 2] = lut[p[8]];
+                        gPtr[idx + 2] = lut[p[9]];
+                        rPtr[idx + 2] = lut[p[10]];
 
-                        bPtr[idx + 3] = _byteToFloatLut[p[12]];
-                        gPtr[idx + 3] = _byteToFloatLut[p[13]];
-                        rPtr[idx + 3] = _byteToFloatLut[p[14]];
+                        bPtr[idx + 3] = lut[p[12]];
+                        gPtr[idx + 3] = lut[p[13]];
+                        rPtr[idx + 3] = lut[p[14]];
                     }
                     for (; xi < w; xi++)
                     {
                         int idx = rowStart + xi;
                         byte* p = row + xi * 4;
-                        bPtr[idx] = _byteToFloatLut[p[0]];
-                        gPtr[idx] = _byteToFloatLut[p[1]];
-                        rPtr[idx] = _byteToFloatLut[p[2]];
+                        bPtr[idx] = lut[p[0]];
+                        gPtr[idx] = lut[p[1]];
+                        rPtr[idx] = lut[p[2]];
                     }
                 }
             }
@@ -764,11 +813,14 @@ namespace AILogic
         private bool ConvertCachedFrameToFloat(Rectangle detectionBox, float[] result, bool allowStaleCache, bool needBitmap, out Bitmap? bitmapForSaving)
         {
             bitmapForSaving = null;
-            if (_cachedFloatArray != null &&
+            // Single atomic read: a display-change thread may null _cachedFloatArray under _displayLock.
+            float[]? cached = _cachedFloatArray;
+            if (cached != null &&
+                cached.Length == result.Length &&
                 _cachedFloatBounds.Equals(detectionBox) &&
                 (allowStaleCache || _clock.Elapsed.TotalMilliseconds - _lastFloatMs <= FrameCacheTimeoutMs))
             {
-                Array.Copy(_cachedFloatArray, result, result.Length);
+                Array.Copy(cached, result, result.Length);
                 if (needBitmap && _cachedFrame != null)
                     bitmapForSaving = _cachedFrame;
                 return true;
@@ -848,6 +900,8 @@ namespace AILogic
             screenCaptureBitmap?.Dispose();
             _saveBitmap?.Dispose();
             _wideCaptureBitmap?.Dispose();
+            _screenGrabScratch = null;
+            _cachedFloatArray = null;
         }
         #endregion
     }

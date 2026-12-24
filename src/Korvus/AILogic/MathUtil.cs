@@ -9,7 +9,10 @@ namespace AILogic
     {
         public static Func<double[], double[], double> L2Norm_Squared_Double = (x, y) =>
         {
-            double dist = 0f;
+            if (x.Length != y.Length)
+                throw new ArgumentException("x and y must have the same length");
+
+            double dist = 0.0;
             for (int i = 0; i < x.Length; i++)
             {
                 dist += (x[i] - y[i]) * (x[i] - y[i]);
@@ -51,11 +54,19 @@ namespace AILogic
 
             var rect = new Rectangle(0, 0, width, height);
 
-            var bmpData = image.LockBits(rect, ImageLockMode.ReadOnly, image.PixelFormat);
+            // Force 32bpp so the 4-bytes-per-pixel scan below is always valid (24bpp sources would misread rows).
+            var bmpData = image.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
                 byte* basePtr = (byte*)bmpData.Scan0;
-                int stride = Math.Abs(bmpData.Stride);
+                int stride = bmpData.Stride;
+
+                // Bottom-up bitmaps (negative stride) would otherwise be read flipped vertically.
+                if (stride < 0)
+                {
+                    basePtr += (long)(height - 1) * stride;
+                    stride = -stride;
+                }
 
                 const int bytesPerPixel = 4;
                 const int pixelsPerIteration = 4;

@@ -25,11 +25,32 @@ namespace Korvus.AILogic
                 centerY = displayBounds.Top + (displayBounds.Height / 2);
             }
 
-            return new Rectangle(
-                centerX - imageSize / 2,
-                centerY - imageSize / 2,
-                imageSize,
-                imageSize);
+            int left = centerX - imageSize / 2;
+            int top = centerY - imageSize / 2;
+
+            if (displayBounds.Width >= imageSize)
+            {
+                int maxLeft = displayBounds.Left + displayBounds.Width - imageSize;
+                left = Math.Clamp(left, displayBounds.Left, maxLeft);
+            }
+            else if (displayBounds.Width > 0)
+            {
+                // Display smaller than the capture box: keep the box centered on the display origin
+                // instead of a negative-origin rect that reads outside the display.
+                left = displayBounds.Left + (displayBounds.Width - imageSize) / 2;
+            }
+
+            if (displayBounds.Height >= imageSize)
+            {
+                int maxTop = displayBounds.Top + displayBounds.Height - imageSize;
+                top = Math.Clamp(top, displayBounds.Top, maxTop);
+            }
+            else if (displayBounds.Height > 0)
+            {
+                top = displayBounds.Top + (displayBounds.Height - imageSize) / 2;
+            }
+
+            return new Rectangle(left, top, imageSize, imageSize);
         }
     }
 }
