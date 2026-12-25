@@ -128,10 +128,10 @@ namespace MouseMovementLibraries.InterceptionSupport
                 // logging best-effort
             }
 
-            // Espelha no debug.txt quando Debug Mode está ligado (mesmo arquivo que o usuário já envia).
+            // Espelha SEMPRE no debug.txt (mesmo arquivo que o usuário já envia), mesmo com Debug Mode desligado.
             try
             {
-                LogManager.Log(LogLevel.Info, $"[INTERCEPTION] {message}");
+                LogManager.WriteDebugLine(LogLevel.Info, $"[INTERCEPTION] {message}");
             }
             catch
             {

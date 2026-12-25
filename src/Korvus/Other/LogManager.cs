@@ -16,6 +16,25 @@ namespace Other
         }
 
         private static readonly object FileLock = new();
+        private static readonly string DebugFilePath = Path.Combine(AppContext.BaseDirectory, "debug.txt");
+
+        /// <summary>Grava sempre no debug.txt (ao lado do Korvus.exe), independente do Debug Mode.</summary>
+        public static void WriteDebugLine(LogLevel lvl, string message)
+        {
+            string lvlPrefix = lvl.ToString().ToUpperInvariant();
+            string line = $"[{DateTime.Now}] [{lvlPrefix}]: {message}{Environment.NewLine}";
+            try
+            {
+                lock (FileLock)
+                {
+                    File.AppendAllText(DebugFilePath, line);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Debug.WriteLine($"debug.txt: {ex.Message}");
+            }
+        }
 
         public static void Log(LogLevel lvl, string message, bool notifyUser = false, int waitingTime = 4000)
         {
@@ -38,20 +57,7 @@ namespace Other
 #endif
             if (Dictionary.toggleState.TryGetValue("Debug Mode", out var debugMode) && debugMode == true)
             {
-                string lvlPrefix = lvl.ToString().ToUpperInvariant();
-                string line = $"[{DateTime.Now}] [{lvlPrefix}]: {message}{Environment.NewLine}";
-                try
-                {
-                    lock (FileLock)
-                    {
-                        File.AppendAllText("debug.txt", line);
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // Uma falha ao registrar não pode derrubar quem chamou.
-                    Debug.WriteLine($"debug.txt: {ex.Message}");
-                }
+                WriteDebugLine(lvl, message);
             }
         }
     }

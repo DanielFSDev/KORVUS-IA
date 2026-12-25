@@ -631,6 +631,8 @@ namespace Korvus.Controls
                 _ => true
             };
 
+            LogManager.Log(LogManager.LogLevel.Info, $"[MOUSE] Mouse Movement Method: {selectedMethod} (ativado={activated})");
+
             if (!activated)
             {
                 if (selectedMethod == "LG HUB")
