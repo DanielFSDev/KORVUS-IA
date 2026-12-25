@@ -127,6 +127,15 @@ namespace MouseMovementLibraries.InterceptionSupport
             {
                 // logging best-effort
             }
+
+            // Espelha no debug.txt quando Debug Mode está ligado (mesmo arquivo que o usuário já envia).
+            try
+            {
+                LogManager.Log(LogLevel.Info, $"[INTERCEPTION] {message}");
+            }
+            catch
+            {
+            }
         }
 
         static InterceptionMouseManager()
