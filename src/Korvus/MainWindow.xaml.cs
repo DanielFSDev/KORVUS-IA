@@ -1061,6 +1061,7 @@ namespace Korvus
                 // for real-time combat state so the 1s footer poll never reverts pause/weapon state.
                 bool useFastCombatAuthority = info.GameRunning && _hasFastCombatState;
                 var effectiveInfo = RobRunFastCombatTracker.MergeIntoSessionInfo(info, _lastFastCombatState, useFastCombatAuthority);
+                MaybeLogDiagSnapshot(effectiveInfo, foregroundProcess);
 
                 if (!useFastCombatAuthority)
                 {
@@ -1315,6 +1316,53 @@ namespace Korvus
                 UpdateAimAssistSliderVisibility();
                 _robRunHudOverlay?.ShowFlashNotice($"Arma Semi: TriggerBOT ({currentItemDisplay})", 2.2);
             }
+        }
+
+        private long _lastDiagSnapshotMs;
+        private string _lastDiagSignature = string.Empty;
+
+        private static string DiagHash(string s)
+        {
+            unchecked
+            {
+                uint h = 2166136261;
+                for (int i = 0; i < s.Length; i++) { h ^= s[i]; h *= 16777619; }
+                return h.ToString("X8");
+            }
+        }
+
+        private void MaybeLogDiagSnapshot(RobRunSessionInfo info, string foregroundProcess)
+        {
+            if (!Dictionary.toggleState.TryGetValue("Debug Mode", out var dm) || dm != true)
+                return;
+
+            var toggles = new System.Text.StringBuilder();
+            foreach (var kv in Dictionary.toggleState) toggles.Append(kv.Key).Append('=').Append(kv.Value).Append("; ");
+            var dropdowns = new System.Text.StringBuilder();
+            foreach (var kv in Dictionary.dropdownState) dropdowns.Append(kv.Key).Append('=').Append(kv.Value).Append("; ");
+            var sliders = new System.Text.StringBuilder();
+            foreach (var kv in Dictionary.sliderSettings) sliders.Append(kv.Key).Append('=').Append(kv.Value).Append("; ");
+            var bindings = new System.Text.StringBuilder();
+            foreach (var kv in Dictionary.bindingSettings) bindings.Append(kv.Key).Append('=').Append(kv.Value).Append("; ");
+
+            string sig = DiagHash($"{Dictionary.lastLoadedModel}|{info.RoomId}|{info.NodeName}|{info.GameState}|{info.CurrentRoleDisplay}|{info.GameRunning}|{info.InRoom}|{foregroundProcess}|{toggles}|{dropdowns}|{sliders}|{bindings}");
+            long now = Environment.TickCount64;
+            if (sig == _lastDiagSignature && now - _lastDiagSnapshotMs < 60000)
+                return;
+            _lastDiagSnapshotMs = now;
+            _lastDiagSignature = sig;
+
+            bool inter = global::MouseMovementLibraries.InterceptionSupport.InterceptionMouseManager.IsAvailable;
+            LogManager.Log(LogManager.LogLevel.Info,
+                $"[SNAP] exe={Environment.ProcessPath} elevado={Environment.IsPrivilegedProcess} os=\"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}\" " +
+                $"jogo={info.GameRunning} estado={info.GameState} sala={info.RoomId} no={info.NodeName} endpoint={info.Endpoint} papel={info.CurrentRoleDisplay} ping={info.PingMs} fg={foregroundProcess} " +
+                $"modelo={Dictionary.lastLoadedModel} engine={AimSettings.SelectedEngine} metodo={AimSettings.MouseMovementMethod} interConectado={inter} " +
+                $"reticle={AIManager.LastReticleState} infMs={AIManager.LastInferenceMs:F1} " +
+                $"tela={DisplayManager.ScreenWidth}x{DisplayManager.ScreenHeight}@{DisplayManager.ScreenLeft},{DisplayManager.ScreenTop} dpi={DisplayManager.CurrentDpiScaleX:F2}x{DisplayManager.CurrentDpiScaleY:F2} stretch={DisplayManager.CurrentHorizontalStretchFactor:F2}");
+            LogManager.Log(LogManager.LogLevel.Info, $"[SNAP] toggles: {toggles}");
+            LogManager.Log(LogManager.LogLevel.Info, $"[SNAP] dropdowns: {dropdowns}");
+            LogManager.Log(LogManager.LogLevel.Info, $"[SNAP] sliders: {sliders}");
+            LogManager.Log(LogManager.LogLevel.Info, $"[SNAP] bindings: {bindings}");
         }
 
         private static (string Text, bool IsPaused) BuildHudAiStatus(RobRunSessionInfo info)
