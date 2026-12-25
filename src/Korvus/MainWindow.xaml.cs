@@ -1689,32 +1689,40 @@ namespace Korvus
             try { _rosterMonitor?.Dispose(); } catch { }
             _rosterMonitor = null;
 
-            if (_fileManager?.IsValueCreated == true)
+            try
             {
-                fileManager.Dispose();
+                if (_fileManager?.IsValueCreated == true)
+                {
+                    fileManager.Dispose();
+                }
+
+                if (_menuControls["KorvusMenu"] is KorvusMenuControl korvusmenu)
+                    korvusmenu.Dispose();
+
+                if (_menuControls.TryGetValue("CasinoMenu", out var casinoCtrl) && casinoCtrl is CasinoMenuControl casinoMenu)
+                    casinoMenu.Dispose();
+
+                if (_menuControls["SettingsMenu"] is SettingsMenuControl settingsMenu)
+                    settingsMenu.Dispose();
+
+                if (!_sessionSavedOnExit && _startupComplete)
+                {
+                    _sessionSavedOnExit = true;
+                    SaveAllConfigurations();
+                }
+
+                CloseWindows();
+                CleanupDrivers();
+                FileManager.AIManager?.Dispose();
+
+                DisplayManager.DisplayChanged -= OnDisplayChanged;
+                DisplayManager.Dispose();
             }
-
-            if (_menuControls["KorvusMenu"] is KorvusMenuControl korvusmenu)
-                korvusmenu.Dispose();
-
-            if (_menuControls.TryGetValue("CasinoMenu", out var casinoCtrl) && casinoCtrl is CasinoMenuControl casinoMenu)
-                casinoMenu.Dispose();
-
-            if (_menuControls["SettingsMenu"] is SettingsMenuControl settingsMenu)
-                settingsMenu.Dispose();
-
-            if (!_sessionSavedOnExit && _startupComplete)
+            catch (Exception ex)
             {
-                _sessionSavedOnExit = true;
-                SaveAllConfigurations();
+                try { LogManager.Log(LogManager.LogLevel.Warning, $"Erro no encerramento: {ex.Message}"); } catch { }
+                try { CleanupDrivers(); } catch { }
             }
-
-            CloseWindows();
-            CleanupDrivers();
-            FileManager.AIManager?.Dispose();
-
-            DisplayManager.DisplayChanged -= OnDisplayChanged;
-            DisplayManager.Dispose();
 
             Application.Current.Shutdown();
         }
@@ -1727,20 +1735,33 @@ namespace Korvus
 
         private void CleanupDrivers()
         {
-            MouseManager.EmergencyReleaseMouseButton();
-            _rawMouseInputListener.Dispose();
-            LGMouse.Close();
-            global::MouseMovementLibraries.ArduinoSupport.ArduinoManager.Dispose();
-            global::MouseMovementLibraries.InterceptionSupport.InterceptionMouseManager.Dispose();
+            try { MouseManager.EmergencyReleaseMouseButton(); } catch { }
+            try { _rawMouseInputListener.Dispose(); } catch { }
+            try { LGMouse.Close(); } catch { }
+            try { global::MouseMovementLibraries.ArduinoSupport.ArduinoManager.Dispose(); } catch { }
+            // Sempre zera o filtro do Interception (se falhar, o mouse físico ficaria congelado).
+            try { global::MouseMovementLibraries.InterceptionSupport.InterceptionMouseManager.Dispose(); } catch { }
 
-            if (_bindingManager.IsValueCreated)
+            try
             {
-                _bindingManager.Value.Dispose();
+                if (_bindingManager.IsValueCreated)
+                {
+                    _bindingManager.Value.Dispose();
+                }
+            }
+            catch
+            {
             }
 
-            if (_githubManager.IsValueCreated)
+            try
             {
-                _githubManager.Value.Dispose();
+                if (_githubManager.IsValueCreated)
+                {
+                    _githubManager.Value.Dispose();
+                }
+            }
+            catch
+            {
             }
         }
 

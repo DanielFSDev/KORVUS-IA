@@ -113,6 +113,7 @@ namespace MouseMovementLibraries.InterceptionSupport
         private static int _statMacroDroppedNoDevice;
 
         private static string _deviceSummary = "Interception não conectado.";
+        private static IntPtr _lastPredicatePtr = IntPtr.Zero;
         public static string DeviceSummary => _deviceSummary;
         public static event Action? DevicesChanged;
 
@@ -220,6 +221,17 @@ namespace MouseMovementLibraries.InterceptionSupport
         static InterceptionMouseManager()
         {
             InstallDllResolver();
+            try
+            {
+                // Garante limpeza do filtro mesmo em encerramentos fora do fluxo normal do WPF.
+                AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                {
+                    try { Dispose(); } catch { }
+                };
+            }
+            catch
+            {
+            }
         }
 
         private static void InstallDllResolver()
@@ -512,6 +524,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                     }
 
                     interception_set_filter(context, predicatePtr, FilterMouseAll);
+                    _lastPredicatePtr = predicatePtr;
                     Diag("filtro MOUSE_ALL aplicado; probe de devices 11..20:");
                     LogDeviceProbe(context);
 
@@ -600,8 +613,24 @@ namespace MouseMovementLibraries.InterceptionSupport
                 try { _worker?.Join(1500); } catch { }
                 _worker = null;
 
+                // Limpa o filtro explicitamente antes de fechar os handles: se o driver ficasse
+                // "preso" ao filtro, o mouse fisico ficaria congelado (sem ninguem para repassar).
+                try
+                {
+                    if (_context != IntPtr.Zero && _lastPredicatePtr != IntPtr.Zero)
+                    {
+                        interception_set_filter(_context, _lastPredicatePtr, 0);
+                        Diag("filtro zerado (0x0000) antes de destruir contexto");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Diag($"falha ao zerar filtro no dispose: {ex.Message}");
+                }
+
                 try { interception_destroy_context(_context); } catch { }
                 _context = IntPtr.Zero;
+                _lastPredicatePtr = IntPtr.Zero;
                 _lastMouseDevice = -1;
                 Interlocked.Exchange(ref _macroX, 0);
                 Interlocked.Exchange(ref _macroY, 0);
@@ -687,55 +716,64 @@ namespace MouseMovementLibraries.InterceptionSupport
 
             while (_running)
             {
-                IntPtr context = _context;
-                if (context == IntPtr.Zero)
-                    break;
-
-                int device = interception_wait_with_timeout(context, PollTimeoutMs);
-                if (device >= MouseDeviceFirst && device <= MouseDeviceLast)
+                try
                 {
-                    if (device != _lastMouseDevice)
+                    IntPtr context = _context;
+                    if (context == IntPtr.Zero)
+                        break;
+
+                    int device = interception_wait_with_timeout(context, PollTimeoutMs);
+                    if (device >= MouseDeviceFirst && device <= MouseDeviceLast)
                     {
-                        _lastMouseDevice = device;
-                        if (device != loggedDevice)
+                        if (device != _lastMouseDevice)
                         {
-                            loggedDevice = device;
-                            Diag($"stroke fisico recebido do device {device}");
+                            _lastMouseDevice = device;
+                            if (device != loggedDevice)
+                            {
+                                loggedDevice = device;
+                                Diag($"stroke fisico recebido do device {device}");
+                            }
+                        }
+
+                        var stroke = new InterceptionMouseStroke();
+                        if (interception_receive(context, device, ref stroke, 1) > 0)
+                        {
+                            FlushPendingClicks(context, device);
+                            HandleStroke(context, device, ref stroke);
+                            EmitSummaryIfDue(ref nextSummaryMs, context);
+                            continue;
+                        }
+                        else
+                        {
+                            _statRecvFailures++;
                         }
                     }
 
-                    var stroke = new InterceptionMouseStroke();
-                    if (interception_receive(context, device, ref stroke, 1) > 0)
+                    int fallbackDevice = _lastMouseDevice;
+                    if (fallbackDevice >= MouseDeviceFirst && fallbackDevice <= MouseDeviceLast)
                     {
-                        FlushPendingClicks(context, device);
-                        HandleStroke(context, device, ref stroke);
-                        EmitSummaryIfDue(ref nextSummaryMs, context);
-                        continue;
+                        FlushPendingClicks(context, fallbackDevice);
+                        FlushMacroMovement(context, fallbackDevice);
                     }
-                    else
+                    else if (_connected)
                     {
-                        _statRecvFailures++;
+                        int pendingX = Volatile.Read(ref _macroX);
+                        int pendingY = Volatile.Read(ref _macroY);
+                        if ((pendingX != 0 || pendingY != 0) && Interlocked.CompareExchange(ref _macroX, 0, pendingX) == pendingX)
+                        {
+                            Interlocked.Exchange(ref _macroY, 0);
+                            _statMacroDroppedNoDevice++;
+                        }
                     }
-                }
 
-                int fallbackDevice = _lastMouseDevice;
-                if (fallbackDevice >= MouseDeviceFirst && fallbackDevice <= MouseDeviceLast)
-                {
-                    FlushPendingClicks(context, fallbackDevice);
-                    FlushMacroMovement(context, fallbackDevice);
+                    EmitSummaryIfDue(ref nextSummaryMs, context);
                 }
-                else if (_connected)
+                catch (Exception ex)
                 {
-                    int pendingX = Volatile.Read(ref _macroX);
-                    int pendingY = Volatile.Read(ref _macroY);
-                    if ((pendingX != 0 || pendingY != 0) && Interlocked.CompareExchange(ref _macroX, 0, pendingX) == pendingX)
-                    {
-                        Interlocked.Exchange(ref _macroY, 0);
-                        _statMacroDroppedNoDevice++;
-                    }
+                    // Nunca deixa a thread de interceptacao morrer com o filtro ativo (congelaria o mouse).
+                    Diag($"erro no worker de interceptacao: {ex.Message}");
+                    Thread.Sleep(5);
                 }
-
-                EmitSummaryIfDue(ref nextSummaryMs, context);
             }
         }
 

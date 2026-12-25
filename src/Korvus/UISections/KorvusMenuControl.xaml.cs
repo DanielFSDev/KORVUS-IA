@@ -791,6 +791,7 @@ namespace Korvus.Controls
             AIManager.ImageSizeUpdated -= OnImageSizeChanged;
             MouseManager.MouseMovementFallback -= OnMouseMovementFallback;
             InterceptionMouseManager.DevicesChanged -= OnInterceptionDevicesChanged;
+            try { InterceptionMouseManager.Dispose(); } catch { }
             SaveMinimizeStatesToGlobal();
             _mainWindow = null;
         }
