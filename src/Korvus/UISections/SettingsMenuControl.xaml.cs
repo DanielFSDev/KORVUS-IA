@@ -305,6 +305,8 @@ namespace Korvus.Controls
                     tooltip: "Automatically pauses AI capture and inference when you Alt+Tab out of ROB RUN to save GPU/CPU.")
                 .AddToggle("Mouse Background Effect", t => uiManager.T_MouseBackgroundEffect = t,
                     tooltip: "Show a visual effect on the UI when moving your mouse.")
+                .AddToggle("Debug Mode", t => uiManager.T_DebugMode = t,
+                    tooltip: "Show extra information useful for troubleshooting problems.")
                 .AddSeparator();
         }
 
