@@ -97,6 +97,7 @@ namespace Korvus.AILogic
         private float _lastTargetBoxHeightPx;
         private bool _lastTargetUsedWideCrop;
         private long _lastCloseTargetTicks;
+        private long _lastCenterTargetTicks;
         private long _lastEngagedWideCropTicks;
         private long _nextAimDiagTicks;
         private long _nextMoveDiagTicks;
@@ -1464,11 +1465,20 @@ namespace Korvus.AILogic
                 List<Prediction> KDPredictions;
                 using (Benchmark("PrepareKDTreeData"))
                 {
+                    long nowPrimaryTicks = Stopwatch.GetTimestamp();
+                    bool recentlyLockedAtCenter = !_benchmarkMode && engaged &&
+                        _lastCenterTargetTicks > 0 &&
+                        ((nowPrimaryTicks - _lastCenterTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 320.0;
+
                     // When ROB RUN's red center dot already confirmed an enemy under the crosshair,
-                    // accept lower-confidence close-range YOLO boxes so high MinConf (e.g. 73%) never drops point-blank torsos.
+                    // accept lower-confidence close-range YOLO boxes so high MinConf never drops point-blank torsos.
+                    // Also allow center-only occlusion continuity (50% min conf) when already locked at center
+                    // so 1st-person iron sights covering the lower torso don't drop the target.
                     float primaryMinConf = (!_benchmarkMode && reticleRed)
                         ? MathF.Min(minConfidence, 0.35f)
-                        : minConfidence;
+                        : (recentlyLockedAtCenter
+                            ? MathF.Min(minConfidence, 0.50f)
+                            : minConfidence);
 
                     KDPredictions = PredictionFilter.CreatePredictions(
                         outputTensor,
@@ -1488,13 +1498,14 @@ namespace Korvus.AILogic
                         maskThirdPersonSelf: maskThirdPersonSelf,
                         reuseRawBuffer: _reusableRawPredictions,
                         reuseOutputBuffer: _reusableFilteredPredictions,
-                        allowCloseRangeFullFrame: !_benchmarkMode && reticleRed,
+                        allowCloseRangeFullFrame: !_benchmarkMode && (reticleRed || recentlyLockedAtCenter),
                         horizontalStretchFactor: horizontalStretch);
 
-                    // When red reticle lowered the threshold, keep low-confidence boxes only if they actually cover/touch the center reticle.
-                    if (!_benchmarkMode && reticleRed && primaryMinConf < minConfidence)
+                    // Keep below-MinConf boxes ONLY when they physically cover/touch the center crosshair.
+                    if (!_benchmarkMode && primaryMinConf < minConfidence)
                     {
                         float halfImg = IMAGE_SIZE * 0.5f;
+                        float centerMargin = reticleRed ? 18f : 24f;
                         for (int i = KDPredictions.Count - 1; i >= 0; i--)
                         {
                             var p = KDPredictions[i];
@@ -1502,8 +1513,8 @@ namespace Korvus.AILogic
                                 continue;
 
                             var r = p.Rectangle;
-                            bool coversCenter = halfImg >= (r.Left - 18f) && halfImg <= (r.Right + 18f) &&
-                                                halfImg >= (r.Top - 18f) && halfImg <= (r.Bottom + 18f);
+                            bool coversCenter = halfImg >= (r.Left - centerMargin) && halfImg <= (r.Right + centerMargin) &&
+                                                halfImg >= (r.Top - centerMargin) && halfImg <= (r.Bottom + centerMargin);
                             if (!coversCenter)
                                 KDPredictions.RemoveAt(i);
                         }
@@ -1623,7 +1634,6 @@ namespace Korvus.AILogic
                                     allowCloseRangeFullFrame: true,
                                     horizontalStretchFactor: horizontalStretch);
 
-                                float halfImgWide = IMAGE_SIZE * 0.5f;
                                 for (int i = 0; i < widePreds.Count; i++)
                                 {
                                     if (filterBlueAllies &&
@@ -1635,15 +1645,10 @@ namespace Korvus.AILogic
                                     Prediction unscaled = AimProcessingDecisions.UnscaleWideCropPrediction(
                                         widePreds[i], IMAGE_SIZE, wideBox, detectionBox);
 
-                                    // When red reticle lowered the wide-crop threshold below minConfidence,
-                                    // reject low-confidence side detections that do not touch/cover the center reticle.
-                                    if (reticleRed && unscaled.Confidence < minConfidence)
+                                    if (!AimProcessingDecisions.ShouldAcceptWideCropPrediction(
+                                        unscaled, IMAGE_SIZE, FovSize, reticleRed, minConfidence))
                                     {
-                                        var ur = unscaled.Rectangle;
-                                        bool coversCenter = halfImgWide >= (ur.Left - 22f) && halfImgWide <= (ur.Right + 22f) &&
-                                                            halfImgWide >= (ur.Top - 22f) && halfImgWide <= (ur.Bottom + 22f);
-                                        if (!coversCenter)
-                                            continue;
+                                        continue;
                                     }
 
                                     KDPredictions.Add(unscaled);
@@ -1766,6 +1771,14 @@ namespace Korvus.AILogic
                     if (_lastTargetBoxHeightPx >= IMAGE_SIZE * 0.34f)
                     {
                         _lastCloseTargetTicks = Stopwatch.GetTimestamp();
+                    }
+
+                    var fr = finalTarget.Value.Rectangle;
+                    float fHalf = IMAGE_SIZE * 0.5f;
+                    if (MathF.Abs((fr.X + fr.Width * 0.5f) - fHalf) <= 55f &&
+                        MathF.Abs((fr.Y + fr.Height * 0.5f) - fHalf) <= 65f)
+                    {
+                        _lastCenterTargetTicks = Stopwatch.GetTimestamp();
                     }
 
                     UpdateDetectionBox(finalTarget.Value, detectionBox);

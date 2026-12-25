@@ -203,6 +203,47 @@ namespace Korvus.AILogic
         }
 
         /// <summary>
+        /// Filters unscaled wide-crop predictions so wide-crop only rescues close-range enemies or
+        /// targets directly under the center sight (e.g. partially occluded by 1st-person iron sights),
+        /// never hijacking the crosshair toward distant/off-center players outside the user's FOV.
+        /// </summary>
+        internal static bool ShouldAcceptWideCropPrediction(
+            Prediction unscaled,
+            int imageSize,
+            float fovSize,
+            bool reticleRed,
+            float minConfidence)
+        {
+            if (imageSize <= 0)
+                return false;
+
+            float halfImg = imageSize * 0.5f;
+            var r = unscaled.Rectangle;
+            float cx = r.X + (r.Width * 0.5f);
+            float cy = r.Y + (r.Height * 0.5f);
+            float dx = cx - halfImg;
+            float dy = cy - halfImg;
+            float distSq = (dx * dx) + (dy * dy);
+
+            bool coversCenter = halfImg >= (r.Left - 24f) && halfImg <= (r.Right + 24f) &&
+                                halfImg >= (r.Top - 24f) && halfImg <= (r.Bottom + 24f);
+
+            float effectiveFov = MathF.Max(20f, fovSize);
+            float fovRadius = effectiveFov * 0.5f;
+            if (!coversCenter && distSq > (fovRadius * fovRadius))
+                return false;
+
+            bool isCloseRangeBox = r.Height >= (imageSize * 0.42f);
+            if (!coversCenter && !isCloseRangeBox)
+                return false;
+
+            if (unscaled.Confidence < minConfidence && !coversCenter)
+                return false;
+
+            return true;
+        }
+
+        /// <summary>
         /// Lower score = higher priority. When threatPriorityEnabled is true, close-range enemies
         /// (larger box height) get a strong bonus over tiny distant targets near the crosshair.
         /// </summary>

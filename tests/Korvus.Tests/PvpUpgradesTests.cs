@@ -324,6 +324,54 @@ public sealed class PvpUpgradesTests : IDisposable
     }
 
     [Fact]
+    public void WideCropFilter_RejectsOffFovAndSmallBystanders_AcceptsCloseOrCenterTargets()
+    {
+        // Outside 320px FOV (center at x=342 -> dx=+182 > 160 radius) -> MUST reject!
+        var offFov = new Prediction { Rectangle = new RectangleF(312f, 110f, 60f, 120f), Confidence = 0.85f };
+        Assert.False(AimProcessingDecisions.ShouldAcceptWideCropPrediction(offFov, 320, 320f, reticleRed: false, minConfidence: 0.65f));
+
+        // Inside FOV but small/medium distant bystander away from center (Height=49px, dx=-80) -> MUST reject!
+        var smallBystander = new Prediction { Rectangle = new RectangleF(65f, 130f, 30f, 49f), Confidence = 0.82f };
+        Assert.False(AimProcessingDecisions.ShouldAcceptWideCropPrediction(smallBystander, 320, 320f, reticleRed: false, minConfidence: 0.65f));
+
+        // Close-range enemy inside FOV (Height=165px >= 42% of 320, dx=+60) -> ACCEPT!
+        var closeEnemy = new Prediction { Rectangle = new RectangleF(180f, 75f, 80f, 165f), Confidence = 0.78f };
+        Assert.True(AimProcessingDecisions.ShouldAcceptWideCropPrediction(closeEnemy, 320, 320f, reticleRed: false, minConfidence: 0.65f));
+
+        // 1st-person iron-sight partially occluded enemy right over center crosshair -> ACCEPT even at 0.58 conf!
+        var ironSightCenter = new Prediction { Rectangle = new RectangleF(135f, 105f, 50f, 95f), Confidence = 0.58f };
+        Assert.True(AimProcessingDecisions.ShouldAcceptWideCropPrediction(ironSightCenter, 320, 320f, reticleRed: false, minConfidence: 0.65f));
+    }
+
+    [Fact]
+    public void ReversalDampFactor_ProgressivelyKillsFirstPersonPingPongAndResetsAfterCalm()
+    {
+        int streak = 0;
+        long lastRev = 0;
+        long t = System.Diagnostics.Stopwatch.Frequency * 10;
+        long Ms(double ms) => (long)Math.Round(ms * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+
+        // No reversal -> full speed (1.0)
+        Assert.Equal(1.0, InputLogic.MouseManager.ComputeReversalDampFactor(false, 15.0, 20.0, true, ref streak, ref lastRev, t));
+
+        // 1st reversal at 110ms (70 FPS game latency) -> 0.55x
+        double d1 = InputLogic.MouseManager.ComputeReversalDampFactor(true, 110.0, 20.0, true, ref streak, ref lastRev, t + Ms(110));
+        Assert.Equal(0.55, d1, 3);
+
+        // 2nd consecutive reversal 100ms later -> 0.38x
+        double d2 = InputLogic.MouseManager.ComputeReversalDampFactor(true, 100.0, 15.0, true, ref streak, ref lastRev, t + Ms(210));
+        Assert.Equal(0.38, d2, 3);
+
+        // 3rd consecutive reversal -> 0.26x
+        double d3 = InputLogic.MouseManager.ComputeReversalDampFactor(true, 90.0, 10.0, true, ref streak, ref lastRev, t + Ms(300));
+        Assert.Equal(0.26, d3, 3);
+
+        // After 300ms calm -> streak resets, 1st new reversal is back to 0.55x
+        double dReset = InputLogic.MouseManager.ComputeReversalDampFactor(true, 50.0, 12.0, true, ref streak, ref lastRev, t + Ms(620));
+        Assert.Equal(0.55, dReset, 3);
+    }
+
+    [Fact]
     public void RobRunFastCombatTracker_DetectsVehicleExitAndWeaponSwitchIncrementally()
     {
         string logPath = Path.Combine(_tempDir, "fast_player.log");
