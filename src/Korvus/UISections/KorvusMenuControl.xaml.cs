@@ -446,6 +446,16 @@ namespace Korvus.Controls
                     uiManager.S_MicroSlowdownRadius = s;
                     s.SetValueFormatter(v => $"{v:F0}px");
                 }, tooltip: "Smoothly slows aim speed within this pixel radius around the deadzone for steadier tracking.")
+                .AddToggle("Yield to Manual Mouse", t =>
+                {
+                    uiManager.T_YieldToManualMouse = t;
+                }, tooltip: "Briefly pauses Aim Assist whenever you move your physical mouse quickly, letting you flick, adjust, or switch targets without fighting the AI.")
+                .AddSlider("Manual Yield Duration", "ms", 10, 10, 50, 400, s =>
+                {
+                    uiManager.S_ManualYieldDuration = s;
+                    s.SetValueFormatter(v => $"{v:F0}ms");
+                    s.Visibility = AimSettings.YieldToManualMouse ? Visibility.Visible : Visibility.Collapsed;
+                }, tooltip: "How long (ms) Aim Assist yields after deliberate physical mouse movement before resuming.")
                 .AddSlider("Strafe Lead (ms)", "ms", 10, 10, 0, 200, s =>
                 {
                     uiManager.S_StrafeLeadMs = s;

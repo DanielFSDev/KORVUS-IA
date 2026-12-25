@@ -9,6 +9,7 @@ namespace InputLogic
     internal class InputBindingManager : IDisposable
     {
         private const int WH_MOUSE_LL = 14;
+        private const int WM_MOUSEMOVE = 0x0200;
         private const int WM_LBUTTONDOWN = 0x0201;
         private const int WM_LBUTTONUP = 0x0202;
         private const int WM_RBUTTONDOWN = 0x0204;
@@ -325,8 +326,12 @@ namespace InputLogic
         {
             if (nCode >= 0 && lParam != IntPtr.Zero)
             {
-                var hookStruct = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-                HandleLowLevelMouseMessage(wParam.ToInt32(), hookStruct.flags, hookStruct.mouseData, this);
+                int msg = wParam.ToInt32();
+                if (msg != WM_MOUSEMOVE)
+                {
+                    var hookStruct = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                    HandleLowLevelMouseMessage(msg, hookStruct.flags, hookStruct.mouseData, this);
+                }
             }
 
             return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);

@@ -170,6 +170,23 @@ namespace InputLogic
             }
         }
 
+        public static void ResetMotionState()
+        {
+            lock (MotionLock)
+            {
+                _residualX = 0;
+                _residualY = 0;
+                previousStepX = 0;
+                previousStepY = 0;
+                _lastTargetSignX = 0;
+                _lastTargetSignY = 0;
+                _errorRef = 0;
+                _prevDetectedX = int.MinValue;
+                _prevDetectedY = int.MinValue;
+                _smoothedTargetSpeedPxPerSec = 0;
+            }
+        }
+
         public static string CurrentMouseMovementMethod
         {
             get

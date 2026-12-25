@@ -1211,6 +1211,13 @@ namespace Korvus.AILogic
                  InputBindingManager.IsHoldingBinding("Aim Keybind") ||
                  InputBindingManager.IsHoldingBinding("Second Aim Keybind")))
             {
+                if (AimSettings.YieldToManualMouse && ManualMouseYieldTracker.Shared.IsYielding(out double yieldRemMs))
+                {
+                    MouseManager.ResetMotionState();
+                    LogAimDiag($"aim yielded to manual mouse (rem={yieldRemMs:F0}ms); {_diagReticleInfo}; {_diagDetectionInfo}");
+                    return;
+                }
+
                 var rangeAdj = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
                 double weaponSensMult = AimSettings.PerWeaponOverrides
                     ? (WeaponProfileManager.ResolveForWeapon(WeaponProfileManager.ActiveWeaponKey)?.SensitivityMultiplier ?? 1.0)

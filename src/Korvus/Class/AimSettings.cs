@@ -67,6 +67,7 @@ namespace Korvus.Class
         public static double RecoilStrengthPercent => Math.Clamp(GetSliderOrDefault("RCS Strength", 100.0), 0.0, 250.0);
         public static double AimDeadzonePx => Math.Clamp(GetSliderOrDefault("Aim Deadzone", 4.0), 0.0, 20.0);
         public static double MicroSlowdownRadiusPx => Math.Clamp(GetSliderOrDefault("Micro Slowdown Radius", 18.0), 0.0, 60.0);
+        public static double ManualYieldDurationMs => Math.Clamp(GetSliderOrDefault("Manual Yield Duration", 150.0), 50.0, 400.0);
         public static double StrafeLeadMs => Math.Clamp(GetSliderOrDefault("Strafe Lead (ms)", 0.0), 0.0, 200.0);
         public static double CaptureDiskQuotaMb => Math.Clamp(GetSliderOrDefault("Capture Disk Quota (MB)", 250.0), 0.0, 4096.0);
         public static int MouseJitter => (int)GetSlider("Mouse Jitter");
@@ -108,6 +109,7 @@ namespace Korvus.Class
         public static bool ShowTracers => GetToggle("Show Tracers");
 
         public static bool XAxisOnly => GetToggle("X Axis Only");
+        public static bool YieldToManualMouse => GetToggleOrDefault("Yield to Manual Mouse", false);
         public static bool YAxisPercentageAdjustment => GetToggle("Y Axis Percentage Adjustment");
         public static bool SmartTargetFilter => GetToggle("Smart Target Filter");
         public static bool MaskWeaponZone => GetToggle("Masking");

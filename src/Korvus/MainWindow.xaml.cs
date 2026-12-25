@@ -26,6 +26,7 @@ namespace Korvus
         #region Managers and Windows
 
         private readonly Lazy<InputBindingManager> _bindingManager = new(() => new InputBindingManager());
+        private readonly RawMouseInputListener _rawMouseInputListener = new();
         private static readonly Lazy<GithubManager> _githubManager = new(() => new GithubManager());
         private readonly Lazy<UI> _uiManager = new(() => new UI());
         private Lazy<FileManager>? _fileManager;
@@ -157,6 +158,7 @@ namespace Korvus
                 LoadInitialMenu();
 
                 await InitializeApplicationAsync();
+                _rawMouseInputListener.Attach(this);
                 _startupComplete = true;
                 fileManager.TryAutoLoadLastModel();
                 ApplyThemeGradients();
@@ -1675,6 +1677,7 @@ namespace Korvus
         private void CleanupDrivers()
         {
             MouseManager.EmergencyReleaseMouseButton();
+            _rawMouseInputListener.Dispose();
             LGMouse.Close();
             global::MouseMovementLibraries.ArduinoSupport.ArduinoManager.Dispose();
 
@@ -1917,6 +1920,12 @@ namespace Korvus
                 },
                 ["X Axis Percentage Adjustment"] = () => UpdateSliderVisibility(uiManager),
                 ["Y Axis Percentage Adjustment"] = () => UpdateAimConfigSliderVisibility(),
+                ["Yield to Manual Mouse"] = () =>
+                {
+                    if (!AimSettings.YieldToManualMouse)
+                        ManualMouseYieldTracker.Shared.Reset();
+                    UpdateAimConfigSliderVisibility();
+                },
                 ["Constant AI Tracking"] = () =>
                 {
                     if (!Dictionary.toggleState["Constant AI Tracking"] &&
@@ -2409,6 +2418,7 @@ namespace Korvus
                 ("RCS Strength", uiManager.S_RecoilStrength, 100.0),
                 ("Aim Deadzone", uiManager.S_AimDeadzone, 4.0),
                 ("Micro Slowdown Radius", uiManager.S_MicroSlowdownRadius, 18.0),
+                ("Manual Yield Duration", uiManager.S_ManualYieldDuration, 150.0),
                 ("Strafe Lead (ms)", uiManager.S_StrafeLeadMs, 0.0),
                 ("Capture Disk Quota (MB)", uiManager.S_CaptureDiskQuotaMb, 250.0),
                 ("AI Minimum Confidence", uiManager.S_AIMinimumConfidence, 50.0),
@@ -2571,6 +2581,7 @@ namespace Korvus
                 if (uiManager.S_XOffset != null) uiManager.S_XOffset.Visibility = Visibility.Collapsed;
                 if (uiManager.S_AimDeadzone != null) uiManager.S_AimDeadzone.Visibility = Visibility.Collapsed;
                 if (uiManager.S_MicroSlowdownRadius != null) uiManager.S_MicroSlowdownRadius.Visibility = Visibility.Collapsed;
+                if (uiManager.S_ManualYieldDuration != null) uiManager.S_ManualYieldDuration.Visibility = Visibility.Collapsed;
                 if (uiManager.S_StrafeLeadMs != null) uiManager.S_StrafeLeadMs.Visibility = Visibility.Collapsed;
                 if (uiManager.D_ArduinoComPort != null) uiManager.D_ArduinoComPort.Visibility = Visibility.Collapsed;
                 return;
@@ -2592,6 +2603,11 @@ namespace Korvus
 
             if (uiManager.S_MicroSlowdownRadius != null)
                 uiManager.S_MicroSlowdownRadius.Visibility = Visibility.Visible;
+
+            if (uiManager.S_ManualYieldDuration != null)
+                uiManager.S_ManualYieldDuration.Visibility = AimSettings.YieldToManualMouse
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
 
             if (uiManager.S_StrafeLeadMs != null)
                 uiManager.S_StrafeLeadMs.Visibility = Visibility.Visible;

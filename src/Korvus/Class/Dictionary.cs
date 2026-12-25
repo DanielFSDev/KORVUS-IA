@@ -47,6 +47,7 @@ namespace Korvus.Class
             ["RCS Strength"] = 100.0,
             ["Aim Deadzone"] = 4.0,
             ["Micro Slowdown Radius"] = 10.0,
+            ["Manual Yield Duration"] = 150.0,
             ["Strafe Lead (ms)"] = 0.0,
             ["Capture Disk Quota (MB)"] = 250.0,
             ["AI Minimum Confidence"] = 45,
@@ -110,6 +111,7 @@ namespace Korvus.Class
             ["X Axis Percentage Adjustment"] = false,
             ["Y Axis Percentage Adjustment"] = false,
             ["X Axis Only"] = false,
+            ["Yield to Manual Mouse"] = false,
             ["ROB RUN HUD Overlay"] = true
         };
 

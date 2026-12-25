@@ -40,6 +40,8 @@ namespace Class
         public ASlider? S_XOffset { get; set; }
         public ASlider? S_AimDeadzone { get; set; }
         public ASlider? S_MicroSlowdownRadius { get; set; }
+        public AToggle? T_YieldToManualMouse { get; set; }
+        public ASlider? S_ManualYieldDuration { get; set; }
         public ASlider? S_StrafeLeadMs { get; set; }
         public AToggle? T_YAxisPercentageAdjustment { get; set; }
         public AToggle? T_SmartTargetFilter { get; set; }
