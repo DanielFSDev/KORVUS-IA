@@ -99,6 +99,7 @@ namespace Korvus.AILogic
         private long _lastCloseTargetTicks;
         private long _lastEngagedWideCropTicks;
         private long _nextAimDiagTicks;
+        private long _nextMoveDiagTicks;
         private string _diagReticleInfo = "";
         private string _diagDetectionInfo = "";
         private int _diagFramesSaved;
@@ -139,6 +140,19 @@ namespace Korvus.AILogic
                 return;
 
             Volatile.Write(ref _nextAimDiagTicks, now + Stopwatch.Frequency / 4);
+            LogManager.Log(LogLevel.Info, "[AIMDIAG] " + message);
+        }
+
+        private void LogMoveDiag(string message)
+        {
+            if (!Dictionary.toggleState.TryGetValue("Debug Mode", out var dbg) || dbg != true)
+                return;
+
+            long now = Stopwatch.GetTimestamp();
+            if (now < Volatile.Read(ref _nextMoveDiagTicks))
+                return;
+
+            Volatile.Write(ref _nextMoveDiagTicks, now + Stopwatch.Frequency / 4);
             LogManager.Log(LogLevel.Info, "[AIMDIAG] " + message);
         }
         private AimProcessingDecisions.AdaptiveCombatAdjustments _currentAdaptive = new(0.38f, 1.0, 1.0, "Padrão");
@@ -1211,7 +1225,7 @@ namespace Korvus.AILogic
                 }
                 else
                 {
-                    LogAimDiag($"MOVE detected=({detectedX},{detectedY}) center=({ScreenWidth / 2},{ScreenHeight / 2}) dx={detectedX - (ScreenWidth / 2)} dy={(AimSettings.XAxisOnly ? 0 : detectedY - (ScreenHeight / 2))} sens={AimSettings.MouseSensitivity} strong={strongLock}; {_diagReticleInfo}; {_diagDetectionInfo}");
+                    LogMoveDiag($"MOVE detected=({detectedX},{detectedY}) center=({ScreenWidth / 2},{ScreenHeight / 2}) dx={detectedX - (ScreenWidth / 2)} dy={(AimSettings.XAxisOnly ? 0 : detectedY - (ScreenHeight / 2))} sens={AimSettings.MouseSensitivity} strong={strongLock}; {_diagReticleInfo}; {_diagDetectionInfo}");
                     MouseManager.MoveCrosshair(
                         detectedX,
                         detectedY,
@@ -1316,14 +1330,16 @@ namespace Korvus.AILogic
                 || InputBindingManager.IsHoldingBinding("Second Aim Keybind");
 
             bool debugModeActive = Dictionary.toggleState.TryGetValue("Debug Mode", out var debugFlag) && debugFlag == true;
-            bool needBitmap = AimSettings.CollectDataWhilePlaying || debugModeActive;
+            long preCaptureTicks = Stopwatch.GetTimestamp();
+            bool wantDiagFrameNow = debugModeActive && _diagFramesSaved < 60 &&
+                                    (preCaptureTicks - _lastDiagFrameSaveTicks) >= Stopwatch.Frequency / 4;
+            bool needBitmap = AimSettings.CollectDataWhilePlaying || wantDiagFrameNow;
             var rangeAdjForCrop = WeaponProfileManager.GetRangeAdjustments(WeaponProfileManager.ActiveRangePreset);
             bool wideCropEnabled = rangeAdjForCrop.ForceWideCrop ?? AimSettings.CloseRangeWideCrop;
-            long preCaptureTicks = Stopwatch.GetTimestamp();
             bool shouldPrepareWideGpuCopy = !_benchmarkMode && wideCropEnabled && (
                 engaged ||
                 LastReticleOnEnemy ||
-                (_lastCloseTargetTicks > 0 && ((preCaptureTicks - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 800.0));
+                (_lastCloseTargetTicks > 0 && ((preCaptureTicks - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 1200.0));
             Rectangle? prepareWideBox = null;
             if (shouldPrepareWideGpuCopy)
             {
@@ -1350,6 +1366,11 @@ namespace Korvus.AILogic
 
             if (!captured)
             {
+                // A normal DXGI WaitTimeout just means the game hasn't presented a new frame yet;
+                // do not wipe active reticle/detection state or spam capture-failed diagnostics.
+                if (_captureManager.LastCaptureWasTimeout)
+                    return null;
+
                 LogAimDiag($"capture failed box={detectionBox} display={DisplayManager.ScreenLeft},{DisplayManager.ScreenTop},{DisplayManager.ScreenWidth}x{DisplayManager.ScreenHeight} reticle={LastReticleState}");
                 // Never let stale red-reticle state or last-frame boxes auto-fire on a dead frame.
                 LastReticleOnEnemy = false;
@@ -1535,14 +1556,15 @@ namespace Korvus.AILogic
                 {
                     long nowWideTicks = Stopwatch.GetTimestamp();
                     bool recentlyLostCloseTarget = engaged
-                        && _lastCloseTargetTicks > 0
-                        && ((nowWideTicks - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 800.0;
+                        && (_targetLock.HasLock ||
+                            (_lastCloseTargetTicks > 0
+                             && ((nowWideTicks - _lastCloseTargetTicks) * 1000.0 / Stopwatch.Frequency) <= 1200.0));
 
-                    // Proactive wide-crop probe when engaged (65ms cadence saves >60% GPU when holding angles,
-                    // while reticleRed and recentlyLostCloseTarget trigger immediately on 0ms).
+                    // Proactive wide-crop probe when engaged (45ms cadence when searching,
+                    // while reticleRed, active lock, and recentlyLostCloseTarget trigger immediately on 0ms).
                     bool engagedWideProbe = engaged
                         && (_lastEngagedWideCropTicks == 0
-                            || ((nowWideTicks - _lastEngagedWideCropTicks) * 1000.0 / Stopwatch.Frequency) >= 65.0);
+                            || ((nowWideTicks - _lastEngagedWideCropTicks) * 1000.0 / Stopwatch.Frequency) >= 45.0);
 
                     if (reticleRed || recentlyLostCloseTarget || engagedWideProbe)
                     {
@@ -1569,8 +1591,8 @@ namespace Korvus.AILogic
                                 float wideMinConf = reticleRed
                                     ? MathF.Min(minConfidence, 0.30f)
                                     : (recentlyLostCloseTarget
-                                        ? MathF.Max(0.35f, minConfidence - 0.10f)
-                                        : MathF.Max(0.42f, minConfidence - 0.05f));
+                                        ? MathF.Max(0.35f, minConfidence - 0.14f)
+                                        : MathF.Max(0.42f, minConfidence - 0.08f));
 
                                 var widePreds = PredictionFilter.CreatePredictions(
                                     wideTensor,

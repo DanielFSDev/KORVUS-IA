@@ -55,6 +55,8 @@ namespace AILogic
         private bool _dxEverInitialized = false;
         private int _dxInitFailures = 0;
         private const int MAX_DX_INIT_FAILURES = 3;
+
+        public bool LastCaptureWasTimeout { get; private set; }
         #endregion
 
         #region Handlers
@@ -286,6 +288,7 @@ namespace AILogic
         {
             bitmapForSaving = null;
             _hasPreparedDxgiWideFrame = false;
+            LastCaptureWasTimeout = false;
             string selectedMethod = AimSettings.ScreenCaptureMethod;
 
             if (_directXFailedPermanently && selectedMethod == "DirectX")
@@ -354,12 +357,15 @@ namespace AILogic
                     });
                 }
 
-                int timeout = _consecutiveFailures > 0 ? 2 : 4;
+                // Wait up to one 60Hz frame (16ms) when healthy: AcquireNextFrame returns immediately (<0.1ms)
+                // as soon as the next game frame presents, avoiding false WaitTimeout storms at 60–100 FPS.
+                int timeout = _consecutiveFailures > 0 ? 4 : 16;
                 var result3 = _deskDuplication!.AcquireNextFrame((uint)timeout, out var frameInfo, out desktopResource);
 
                 if (result3 == Vortice.DXGI.ResultCode.WaitTimeout)
                 {
                     _consecutiveFailures = 0;
+                    LastCaptureWasTimeout = true;
                     if (!allowStaleCache)
                         return false;
                     return ConvertCachedFrameToFloat(detectionBox, result, allowStaleCache, needBitmap, out bitmapForSaving);

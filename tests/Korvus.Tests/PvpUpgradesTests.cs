@@ -313,9 +313,14 @@ public sealed class PvpUpgradesTests : IDisposable
     {
         double normalGain = InputLogic.MouseManager.ComputeEffectiveAimGain(50.0, 0.0167, slowdownFactor: 0.85, strongLock: false);
         double strongGain = InputLogic.MouseManager.ComputeEffectiveAimGain(50.0, 0.0167, slowdownFactor: 0.85, strongLock: true);
+        double strongExtreme = InputLogic.MouseManager.ComputeEffectiveAimGain(120.0, 0.025, slowdownFactor: 1.0, strongLock: true);
+        double strongNearTarget = InputLogic.MouseManager.ComputeEffectiveAimGain(50.0, 0.0167, slowdownFactor: 0.78, strongLock: true);
+        double strongFarTarget = InputLogic.MouseManager.ComputeEffectiveAimGain(50.0, 0.0167, slowdownFactor: 1.0, strongLock: true);
 
         Assert.True(strongGain > normalGain * 1.4, $"Expected strong lock gain ({strongGain:F3}) to significantly exceed normal gain ({normalGain:F3})");
-        Assert.InRange(strongGain, 0.65, 0.96);
+        Assert.InRange(strongGain, 0.65, 0.78);
+        Assert.InRange(strongExtreme, 0.65, 0.78);
+        Assert.True(strongNearTarget < strongFarTarget, "Strong lock should taper slightly near deadzone to prevent micro-jitter.");
     }
 
     [Fact]

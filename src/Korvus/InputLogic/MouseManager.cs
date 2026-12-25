@@ -43,9 +43,10 @@ namespace InputLogic
         // Calibrated for crisp strafe tracking without overshoot in both 3rd-person and 1st-person ADS.
         private const double BaseResponseRate = 30.0;
         private const double ReferenceSensitivity = 50.0;
-        private const double ReversalDampWindowMs = 50.0;
-        private const double ReversalDampMinPrevStepPx = 12.0;
-        private const double ReversalDampFactor = 0.70;
+        private const double ReversalDampWindowMs = 65.0;
+        private const double ReversalDampMinPrevStepPx = 8.0;
+        private const double ReversalDampFactor = 0.60;
+        private const double StrongReversalDampFactor = 0.55;
 
         private const double MaxAimDeltaSeconds = 0.035;
 
@@ -86,9 +87,10 @@ namespace InputLogic
             double clampedDt = Math.Clamp(dtSeconds, 0.001, MaxAimDeltaSeconds);
             if (strongLock)
             {
-                double strongScale = Math.Clamp((sensitivity * 1.55) / ReferenceSensitivity, 0.25, 3.0);
-                double strongResponse = 1.0 - Math.Exp(-(BaseResponseRate * 1.65) * clampedDt);
-                return Math.Clamp(strongScale * strongResponse, 0.0, 0.96);
+                double strongScale = Math.Clamp((sensitivity * 1.38) / ReferenceSensitivity, 0.25, 2.4);
+                double strongResponse = 1.0 - Math.Exp(-(BaseResponseRate * 1.45) * clampedDt);
+                double mildSlowdown = 0.85 + (0.15 * Math.Clamp(slowdownFactor, 0.25, 1.0));
+                return Math.Clamp(strongScale * strongResponse * mildSlowdown, 0.0, 0.78);
             }
 
             double sensScale = Math.Clamp(sensitivity / ReferenceSensitivity, 0.05, 2.2);
@@ -691,7 +693,7 @@ namespace InputLogic
                     targetY = 0;
 
                 double deadzonePx = strongEnemyLock
-                    ? Math.Min(1.5, AimSettings.AimDeadzonePx)
+                    ? Math.Min(2.0, AimSettings.AimDeadzonePx)
                     : AimSettings.AimDeadzonePx * Math.Clamp(deadzoneScale, 0.4, 2.0);
                 double centerDistance = Math.Sqrt((double)targetX * targetX + (double)targetY * targetY);
                 if (centerDistance <= deadzonePx)
@@ -734,17 +736,13 @@ namespace InputLogic
                 _prevDetectedX = detectedX;
                 _prevDetectedY = detectedY;
 
-                double velocityScale = strongEnemyLock
-                    ? 1.0
-                    : Korvus.AILogic.AimProcessingDecisions.ComputeVelocitySmoothingScale(
-                        AimSettings.VelocityAdaptiveSmoothing,
-                        _smoothedTargetSpeedPxPerSec,
-                        centerDistance);
+                double velocityScale = Korvus.AILogic.AimProcessingDecisions.ComputeVelocitySmoothingScale(
+                    AimSettings.VelocityAdaptiveSmoothing,
+                    _smoothedTargetSpeedPxPerSec,
+                    centerDistance);
 
-                double slowdownFactor = strongEnemyLock
-                    ? 1.0
-                    : ComputeMicroSlowdownFactor(centerDistance, deadzonePx, AimSettings.MicroSlowdownRadiusPx);
-                double effectiveSensitivity = AimSettings.MouseSensitivity * Math.Clamp(sensitivityScale * velocityScale, 0.5, strongEnemyLock ? 2.25 : 1.75);
+                double slowdownFactor = ComputeMicroSlowdownFactor(centerDistance, deadzonePx, AimSettings.MicroSlowdownRadiusPx);
+                double effectiveSensitivity = AimSettings.MouseSensitivity * Math.Clamp(sensitivityScale * velocityScale, 0.5, strongEnemyLock ? 1.50 : 1.75);
                 double sensGain = ComputeEffectiveAimGain(effectiveSensitivity, dt, slowdownFactor, strongLock: strongEnemyLock);
 
                 double stepXd = targetX * sensGain;
@@ -757,13 +755,14 @@ namespace InputLogic
                 int curSignX = Math.Sign(targetX);
                 int curSignY = Math.Sign(targetY);
 
-                // Anti-oscillation damping: bypassed in Strong Enemy Lock so manual mouse counter-movement never weakens lock.
-                if (!strongEnemyLock && sinceLastMoveMs <= ReversalDampWindowMs)
+                // Anti-oscillation damping: cuts overshoot ping-pong when the crosshair crosses over the target.
+                if (sinceLastMoveMs <= ReversalDampWindowMs)
                 {
+                    double damp = strongEnemyLock ? StrongReversalDampFactor : ReversalDampFactor;
                     if (_lastTargetSignX != 0 && curSignX != 0 && curSignX != _lastTargetSignX && Math.Abs(previousStepX) >= ReversalDampMinPrevStepPx)
-                        stepXd *= ReversalDampFactor;
+                        stepXd *= damp;
                     if (_lastTargetSignY != 0 && curSignY != 0 && curSignY != _lastTargetSignY && Math.Abs(previousStepY) >= ReversalDampMinPrevStepPx)
-                        stepYd *= ReversalDampFactor;
+                        stepYd *= damp;
                 }
                 _lastTargetSignX = curSignX;
                 _lastTargetSignY = curSignY;
@@ -784,14 +783,13 @@ namespace InputLogic
                 if (Math.Sign(stepXd) != Math.Sign((double)targetX)) stepXd = 0;
                 if (Math.Sign(stepYd) != Math.Sign((double)targetY)) stepYd = 0;
 
-                double maxTargetFraction = strongEnemyLock ? 0.96 : 0.75;
+                double maxTargetFraction = strongEnemyLock ? 0.78 : 0.75;
                 if (Math.Abs(stepXd) > Math.Abs(targetX) * maxTargetFraction)
                     stepXd = Math.Sign(targetX) * Math.Abs(targetX) * maxTargetFraction;
                 if (Math.Abs(stepYd) > Math.Abs(targetY) * maxTargetFraction)
                     stepYd = Math.Sign(targetY) * Math.Abs(targetY) * maxTargetFraction;
 
-                bool suspectSpike = !strongEnemyLock
-                                    && _errorRef > 1.0
+                bool suspectSpike = _errorRef > 1.0
                                     && centerDistance > SpikeMinPx
                                     && centerDistance > _errorRef * SpikeRatio;
                 if (suspectSpike)
