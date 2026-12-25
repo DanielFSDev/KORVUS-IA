@@ -21,6 +21,7 @@ namespace Korvus.Controls
         private bool _isInitialized;
         private bool _isDisposed;
         private bool _suppressMouseMethodSelectionChanged;
+        private TextBlock? _interceptionInfoText;
 
         private readonly Dictionary<string, bool> _localMinimizeState = new()
         {
@@ -50,6 +51,7 @@ namespace Korvus.Controls
 
             AIManager.ImageSizeUpdated += OnImageSizeChanged;
             MouseManager.MouseMovementFallback += OnMouseMovementFallback;
+            InterceptionMouseManager.DevicesChanged += OnInterceptionDevicesChanged;
 
             LoadAimAssist();
             LoadAimConfig();
@@ -342,6 +344,12 @@ namespace Korvus.Controls
                         HandleMouseMovementMethodChanged(selectedMethod);
                     };
                 }, tooltip: "How mouse movements are sent. Redragon (SendInput) works with any standard mouse; Arduino needs a compatible board; Interception needs the Interception kernel driver installed and interception.dll x64 next to Korvus.exe.")
+                .AddText(tb =>
+                {
+                    _interceptionInfoText = tb;
+                    tb.Visibility = Visibility.Collapsed;
+                    UpdateInterceptionDevicesText();
+                })
                 .AddDropdown("Arduino COM Port", d =>
                 {
                     uiManager.D_ArduinoComPort = d;
@@ -647,6 +655,7 @@ namespace Korvus.Controls
             }
 
             _mainWindow?.UpdateAimConfigSliderVisibility();
+            UpdateInterceptionDevicesText();
         }
 
         private void OnMouseMovementFallback(string fallbackMethod)
@@ -655,6 +664,30 @@ namespace Korvus.Controls
                 return;
 
             ScheduleSelectMethodByName(AimSettings.NormalizeMouseMovementMethod(fallbackMethod));
+        }
+
+        private void OnInterceptionDevicesChanged()
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null || _isDisposed)
+                return;
+
+            dispatcher.BeginInvoke(new Action(UpdateInterceptionDevicesText));
+        }
+
+        private void UpdateInterceptionDevicesText()
+        {
+            if (_interceptionInfoText == null)
+                return;
+
+            bool visible = AimSettings.MouseMovementMethod == "Interception";
+            _interceptionInfoText.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (!visible)
+                return;
+
+            bool connected = InterceptionMouseManager.IsAvailable;
+            _interceptionInfoText.Text = "Entradas Interception: " + InterceptionMouseManager.DeviceSummary;
+            _interceptionInfoText.Foreground = connected ? Brushes.LightGreen : Brushes.LightGray;
         }
 
         private void ScheduleFallbackToDefaultMethod()
@@ -757,6 +790,7 @@ namespace Korvus.Controls
             _isDisposed = true;
             AIManager.ImageSizeUpdated -= OnImageSizeChanged;
             MouseManager.MouseMovementFallback -= OnMouseMovementFallback;
+            InterceptionMouseManager.DevicesChanged -= OnInterceptionDevicesChanged;
             SaveMinimizeStatesToGlobal();
             _mainWindow = null;
         }
@@ -847,6 +881,20 @@ namespace Korvus.Controls
             {
                 _panel.Children.Add(new ARectangleBottom());
                 _panel.Children.Add(new ASpacer());
+                return this;
+            }
+
+            public SectionBuilder AddText(Action<TextBlock>? configure = null)
+            {
+                var tb = new TextBlock
+                {
+                    Foreground = Brushes.LightGray,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(8, 2, 8, 6)
+                };
+                configure?.Invoke(tb);
+                _panel.Children.Add(tb);
                 return this;
             }
         }

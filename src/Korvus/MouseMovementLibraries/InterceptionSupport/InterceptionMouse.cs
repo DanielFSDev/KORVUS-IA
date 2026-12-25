@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using LogLevel = Other.LogManager.LogLevel;
 
 namespace MouseMovementLibraries.InterceptionSupport
@@ -110,6 +111,81 @@ namespace MouseMovementLibraries.InterceptionSupport
         private static int _statSendFailures;
         private static int _statRecvFailures;
         private static int _statMacroDroppedNoDevice;
+
+        private static string _deviceSummary = "Interception não conectado.";
+        public static string DeviceSummary => _deviceSummary;
+        public static event Action? DevicesChanged;
+
+        private static string DecodeHwid(IntPtr buffer, int len)
+        {
+            if (len >= 4 && Marshal.ReadByte(buffer, 1) == 0 && Marshal.ReadByte(buffer, 3) == 0)
+                return Marshal.PtrToStringUni(buffer, len / 2)?.Trim('\0') ?? "";
+            return Marshal.PtrToStringAnsi(buffer, len)?.Trim('\0') ?? "";
+        }
+
+        private static string FirstHwidName(string hwid)
+        {
+            foreach (string part in hwid.Split('\0'))
+            {
+                string t = part.Trim();
+                if (t.Length > 0)
+                    return t;
+            }
+            return hwid.Trim();
+        }
+
+        private static string BuildDeviceSummary(IntPtr context)
+        {
+            var lines = new List<string>();
+            var empties = new List<string>();
+
+            IntPtr buffer = Marshal.AllocHGlobal(1024);
+            try
+            {
+                int activeMouse = _lastMouseDevice;
+                for (int device = 1; device <= 20; device++)
+                {
+                    bool mouse = device >= MouseDeviceFirst;
+                    uint size = interception_get_hardware_id(context, device, buffer, 1024);
+                    if (size > 0)
+                    {
+                        int len = (int)Math.Min(size, 512u);
+                        string name = FirstHwidName(DecodeHwid(buffer, len));
+                        string used = mouse && device == activeMouse ? " [em uso]" : "";
+                        lines.Add($"{(mouse ? "Mouse" : "Teclado")} {device}: {name}{used}");
+                    }
+                    else
+                    {
+                        empties.Add((mouse ? "M" : "K") + device);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+
+            var sb = new StringBuilder();
+            if (lines.Count == 0)
+                sb.Append("nenhum device conectado");
+            else
+                sb.Append(string.Join("  |  ", lines));
+            if (empties.Count > 0)
+                sb.Append($"  [vazios: {string.Join(",", empties)}]");
+            return sb.ToString();
+        }
+
+        private static void RefreshDeviceSummary(IntPtr context)
+        {
+            string summary = BuildDeviceSummary(context);
+            if (string.Equals(summary, _deviceSummary, StringComparison.Ordinal))
+                return;
+            _deviceSummary = summary;
+            try { DevicesChanged?.Invoke(); } catch { }
+        }
 
         private static void Diag(string message)
         {
@@ -473,6 +549,9 @@ namespace MouseMovementLibraries.InterceptionSupport
                     Interlocked.Exchange(ref _pendingLeftDown, 0);
                     Interlocked.Exchange(ref _pendingLeftUp, 0);
 
+                    RefreshDeviceSummary(context);
+                    Diag($"entradas: {_deviceSummary}");
+
                     _worker = new Thread(WorkerLoop)
                     {
                         IsBackground = true,
@@ -528,6 +607,12 @@ namespace MouseMovementLibraries.InterceptionSupport
                 Interlocked.Exchange(ref _macroY, 0);
                 Interlocked.Exchange(ref _pendingLeftDown, 0);
                 Interlocked.Exchange(ref _pendingLeftUp, 0);
+
+                if (!string.Equals(_deviceSummary, "Interception não conectado.", StringComparison.Ordinal))
+                {
+                    _deviceSummary = "Interception não conectado.";
+                    try { DevicesChanged?.Invoke(); } catch { }
+                }
             }
         }
 
@@ -564,12 +649,14 @@ namespace MouseMovementLibraries.InterceptionSupport
             return true;
         }
 
-        private static void EmitSummaryIfDue(ref long nextSummaryMs)
+        private static void EmitSummaryIfDue(ref long nextSummaryMs, IntPtr context)
         {
             long now = Environment.TickCount64;
             if (now < nextSummaryMs)
                 return;
             nextSummaryMs = now + SummaryIntervalMs;
+
+            RefreshDeviceSummary(context);
 
             if (_statPhysStrokes == 0 && _statCombinedSends == 0 && _statMacroFlushes == 0 &&
                 _statMacroDroppedNoDevice == 0 && _statSendFailures == 0 && _statRecvFailures == 0)
@@ -622,7 +709,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                     {
                         FlushPendingClicks(context, device);
                         HandleStroke(context, device, ref stroke);
-                        EmitSummaryIfDue(ref nextSummaryMs);
+                        EmitSummaryIfDue(ref nextSummaryMs, context);
                         continue;
                     }
                     else
@@ -648,7 +735,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                     }
                 }
 
-                EmitSummaryIfDue(ref nextSummaryMs);
+                EmitSummaryIfDue(ref nextSummaryMs, context);
             }
         }
 
