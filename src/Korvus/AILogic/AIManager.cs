@@ -108,7 +108,11 @@ namespace Korvus.AILogic
 
         private void TrySaveDiagFrame(Bitmap? frame)
         {
-            if (frame == null || _diagFramesSaved >= 60 ||
+            if (frame is null)
+                return;
+
+            Bitmap sourceFrame = frame;
+            if (_diagFramesSaved >= 60 ||
                 !Dictionary.toggleState.TryGetValue("Debug Mode", out var dbg) || dbg != true)
                 return;
 
@@ -122,7 +126,7 @@ namespace Korvus.AILogic
                 string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug_frames");
                 Directory.CreateDirectory(dir);
                 string path = Path.Combine(dir, $"frame_{_diagFramesSaved:D2}_{DateTime.Now:HHmmssfff}.png");
-                using var clone = new Bitmap(frame);
+                using var clone = new Bitmap(sourceFrame);
                 clone.Save(path, ImageFormat.Png);
                 _diagFramesSaved++;
             }

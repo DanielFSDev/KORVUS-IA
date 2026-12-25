@@ -481,6 +481,14 @@ namespace MouseMovementLibraries.InterceptionSupport
                     ?? "desconhecida";
                 Diag($"=== CONNECT === exe={Environment.ProcessPath} elevado={Environment.IsPrivilegedProcess} os={Environment.OSVersion.VersionString} arquitetura={RuntimeInformation.ProcessArchitecture} build={build}");
 
+                if (!Environment.IsPrivilegedProcess)
+                {
+                    const string message = "Interception não capturou entradas nesta execução sem elevação. Feche o Korvus e execute-o como administrador para usar esse método.";
+                    Diag("conexao recusada: execute o Korvus como administrador para habilitar a captura Interception");
+                    LogManager.Log(LogLevel.Error, message, true, 9000);
+                    return false;
+                }
+
                 if (!HasInterceptionDll())
                 {
                     if (!EnsureInterceptionDll("connect"))

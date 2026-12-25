@@ -72,6 +72,7 @@ namespace Korvus
         private static bool _startupComplete;
         private static MainWindow? _instance;
         private DispatcherTimer? _autoSaveTimer;
+        internal static bool IsStartupComplete => _startupComplete;
         private DispatcherTimer? _robRunSessionTimer;
         private DispatcherTimer? _robRunFastCombatTimer;
         private readonly RobRunSessionMonitor _robRunSessionMonitor = new();
@@ -144,6 +145,12 @@ namespace Korvus
             inst.SaveAllConfigurations();
         }
 
+        internal static bool SaveCurrentConfigurations()
+        {
+            var inst = _instance;
+            return inst != null && _startupComplete && inst.SaveAllConfigurations();
+        }
+
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
             try
@@ -158,8 +165,15 @@ namespace Korvus
                 LoadInitialMenu();
 
                 await InitializeApplicationAsync();
-                _rawMouseInputListener.Attach(this);
                 _startupComplete = true;
+                if (_menuControls.TryGetValue("KorvusMenu", out UserControl? menu)
+                    && menu is KorvusMenuControl korvusMenu
+                    && korvusMenu.TryCompletePendingInterceptionElevation())
+                {
+                    return;
+                }
+
+                _rawMouseInputListener.Attach(this);
                 fileManager.TryAutoLoadLastModel();
                 ApplyThemeGradients();
                 ThemeManager.LoadMediaSettings();
@@ -1765,22 +1779,23 @@ namespace Korvus
             }
         }
 
-        private void SaveAllConfigurations()
+        private bool SaveAllConfigurations()
         {
             Dictionary.colorState["Theme Color"] = ThemeManager.GetThemeColorHex();
 
-            SaveDictionary.WriteJSON(Dictionary.sliderSettings
+            bool saved = SaveDictionary.WriteJSON(Dictionary.sliderSettings
                 .Concat(Dictionary.dropdownState)
 
                 .GroupBy(kvp => kvp.Key)
                 .ToDictionary(g => g.Key, g => g
                 .First().Value));
-            SaveDictionary.WriteJSON(Dictionary.minimizeState, "bin\\minimize.cfg");
-            SaveDictionary.WriteJSON(Dictionary.bindingSettings, "bin\\binding.cfg");
-            SaveDictionary.WriteJSON(Dictionary.dropdownState, "bin\\dropdown.cfg");
-            SaveDictionary.WriteJSON(Dictionary.colorState, "bin\\colors.cfg");
-            SaveDictionary.WriteJSON(Dictionary.filelocationState, "bin\\filelocations.cfg");
-            SaveDictionary.WriteJSON(Dictionary.toggleState, "bin\\toggles.cfg");
+            saved &= SaveDictionary.WriteJSON(Dictionary.minimizeState, "bin\\minimize.cfg");
+            saved &= SaveDictionary.WriteJSON(Dictionary.bindingSettings, "bin\\binding.cfg");
+            saved &= SaveDictionary.WriteJSON(Dictionary.dropdownState, "bin\\dropdown.cfg");
+            saved &= SaveDictionary.WriteJSON(Dictionary.colorState, "bin\\colors.cfg");
+            saved &= SaveDictionary.WriteJSON(Dictionary.filelocationState, "bin\\filelocations.cfg");
+            saved &= SaveDictionary.WriteJSON(Dictionary.toggleState, "bin\\toggles.cfg");
+            return saved;
         }
 
         #endregion

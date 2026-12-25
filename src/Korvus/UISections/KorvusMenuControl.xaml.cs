@@ -7,6 +7,8 @@ using InputLogic;
 using MouseMovementLibraries.ArduinoSupport;
 using MouseMovementLibraries.InterceptionSupport;
 using Other;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -20,6 +22,7 @@ namespace Korvus.Controls
         private MainWindow? _mainWindow;
         private bool _isInitialized;
         private bool _isDisposed;
+        private bool _interceptionElevationPending;
         private bool _suppressMouseMethodSelectionChanged;
         private TextBlock? _interceptionInfoText;
 
@@ -343,7 +346,7 @@ namespace Korvus.Controls
                         string selectedMethod = AimSettings.NormalizeMouseMovementMethod(GetSelectedDropdownMethod(d));
                         HandleMouseMovementMethodChanged(selectedMethod);
                     };
-                }, tooltip: "How mouse movements are sent. Redragon (SendInput) works with any standard mouse; Arduino needs a compatible board; Interception needs the Interception kernel driver installed and interception.dll x64 next to Korvus.exe.")
+                }, tooltip: "How mouse movements are sent. Redragon (SendInput) works with any standard mouse; Arduino needs a compatible board; Interception needs its kernel driver and x64 DLL, and restarts Korvus with administrator permission when needed.")
                 .AddText(tb =>
                 {
                     _interceptionInfoText = tb;
@@ -631,6 +634,32 @@ namespace Korvus.Controls
             MouseManager.ClearRuntimeFallback();
             Dictionary.dropdownState["Mouse Movement Method"] = selectedMethod;
 
+            if (selectedMethod == "Interception" && !Environment.IsPrivilegedProcess)
+            {
+                if (!MainWindow.IsStartupComplete)
+                {
+                    _interceptionElevationPending = true;
+                    LogManager.WriteDebugLine(LogManager.LogLevel.Info,
+                        "[INTERCEPTION] elevacao sera solicitada ao terminar a inicializacao");
+                    return;
+                }
+
+                if (TryRestartElevatedForInterception())
+                {
+                    Application.Current?.Shutdown();
+                    return;
+                }
+
+                ScheduleFallbackToDefaultMethod();
+                if (!MainWindow.SaveCurrentConfigurations())
+                {
+                    LogManager.Log(LogManager.LogLevel.Error,
+                        "Não foi possível salvar as configurações após falhar a solicitação de elevação.",
+                        true, 7000);
+                }
+                return;
+            }
+
             bool activated = selectedMethod switch
             {
                 "LG HUB" => new LGHubMain().Load(),
@@ -656,6 +685,85 @@ namespace Korvus.Controls
 
             _mainWindow?.UpdateAimConfigSliderVisibility();
             UpdateInterceptionDevicesText();
+        }
+
+        internal bool TryCompletePendingInterceptionElevation()
+        {
+            if (!_interceptionElevationPending)
+                return false;
+
+            _interceptionElevationPending = false;
+            if (TryRestartElevatedForInterception())
+            {
+                Application.Current?.Shutdown();
+                return true;
+            }
+
+            ScheduleFallbackToDefaultMethod();
+            if (!MainWindow.SaveCurrentConfigurations())
+            {
+                LogManager.Log(LogManager.LogLevel.Error,
+                    "Não foi possível salvar as configurações após falhar a solicitação de elevação.",
+                    true, 7000);
+            }
+            return false;
+        }
+
+        private static bool TryRestartElevatedForInterception()
+        {
+            string? executablePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(executablePath))
+            {
+                LogManager.Log(LogManager.LogLevel.Error,
+                    "Não foi possível localizar o executável do Korvus para solicitar elevação.",
+                    true, 7000);
+                return false;
+            }
+
+            if (!MainWindow.SaveCurrentConfigurations())
+            {
+                LogManager.Log(LogManager.LogLevel.Error,
+                    "Não foi possível salvar as configurações antes de reiniciar o Korvus como administrador.",
+                    true, 7000);
+                return false;
+            }
+
+            try
+            {
+                using Process? elevatedProcess = Process.Start(new ProcessStartInfo
+                {
+                    FileName = executablePath,
+                    WorkingDirectory = AppContext.BaseDirectory,
+                    UseShellExecute = true,
+                    Verb = "runas"
+                });
+
+                if (elevatedProcess == null)
+                {
+                    LogManager.Log(LogManager.LogLevel.Error,
+                        "O Windows não iniciou o Korvus com elevação.",
+                        true, 7000);
+                    return false;
+                }
+
+                LogManager.WriteDebugLine(LogManager.LogLevel.Info,
+                    "[INTERCEPTION] relancamento elevado solicitado pelo usuario");
+                return true;
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                LogManager.Log(LogManager.LogLevel.Warning,
+                    "Solicitação do UAC cancelada; Interception não foi ativado.",
+                    true, 7000);
+                return false;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException or System.Security.SecurityException)
+            {
+                LogManager.Log(LogManager.LogLevel.Error,
+                    $"Falha ao reiniciar o Korvus como administrador: {ex.Message}",
+                    true, 7000);
+                return false;
+            }
         }
 
         private void OnMouseMovementFallback(string fallbackMethod)
