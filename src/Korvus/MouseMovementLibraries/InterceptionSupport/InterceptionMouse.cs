@@ -37,6 +37,7 @@ namespace MouseMovementLibraries.InterceptionSupport
 
         private const int PollTimeoutMs = 2;
         private const int SummaryIntervalMs = 5000;
+        private const int PhysicalInputProbeDurationMs = 15000;
         private const string InterceptionZipUrl = "https://github.com/oblitum/Interception/releases/download/v1.0.1/Interception.zip";
 
         [StructLayout(LayoutKind.Explicit, Size = 20)]
@@ -111,6 +112,10 @@ namespace MouseMovementLibraries.InterceptionSupport
         private static int _statSendFailures;
         private static int _statRecvFailures;
         private static int _statMacroDroppedNoDevice;
+        private static long _physicalProbeDeadlineMs;
+        private static int _probePhysicalStrokes;
+        private static int _probeMovementStrokes;
+        private static int _probeButtonStrokes;
 
         private static string _deviceSummary = "Interception não conectado.";
         private static IntPtr _lastPredicatePtr = IntPtr.Zero;
@@ -470,7 +475,11 @@ namespace MouseMovementLibraries.InterceptionSupport
                 if (_context != IntPtr.Zero)
                     return true;
 
-                Diag($"=== CONNECT === exe={Environment.ProcessPath} elevado={Environment.IsPrivilegedProcess} versao={typeof(InterceptionMouseManager).Assembly.GetName().Version}");
+                Assembly assembly = typeof(InterceptionMouseManager).Assembly;
+                string build = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                    ?? assembly.GetName().Version?.ToString()
+                    ?? "desconhecida";
+                Diag($"=== CONNECT === exe={Environment.ProcessPath} elevado={Environment.IsPrivilegedProcess} os={Environment.OSVersion.VersionString} arquitetura={RuntimeInformation.ProcessArchitecture} build={build}");
 
                 if (!HasInterceptionDll())
                 {
@@ -531,6 +540,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                     _context = context;
                     _connected = true;
                     _running = true;
+                    ResetWorkerCounters();
 
                     // Seed the output device with a physically present mouse so macro-only moves
                     // (aim assist without hand movement) work before the first captured stroke.
@@ -542,7 +552,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                         ushort applied = interception_get_filter(context, activeMouse);
                         // O get_filter retorna 0 mesmo com o filtro funcionando em alguns drivers/DLLs
                         // (a prova real de captura é o contador "fisicos" nos resumos 5s).
-                        Diag($"device escolhido: {activeMouse} (get_filter=0x{applied:X4}; validacao real = fisicos>0)");
+                        Diag($"device escolhido: {activeMouse} (get_filter=0x{applied:X4}; leitura informativa, validacao funcional pelo teste fisico)");
                         LogManager.Log(LogLevel.Info,
                             $"Interception ativo: mouse device {activeMouse} — movimento físico + macro combinados em um único evento.",
                             true, 3500);
@@ -559,6 +569,12 @@ namespace MouseMovementLibraries.InterceptionSupport
                     Interlocked.Exchange(ref _macroY, 0);
                     Interlocked.Exchange(ref _pendingLeftDown, 0);
                     Interlocked.Exchange(ref _pendingLeftUp, 0);
+                    Interlocked.Exchange(ref _probePhysicalStrokes, 0);
+                    Interlocked.Exchange(ref _probeMovementStrokes, 0);
+                    Interlocked.Exchange(ref _probeButtonStrokes, 0);
+                    long probeDeadlineMs = Environment.TickCount64 + PhysicalInputProbeDurationMs;
+                    Interlocked.Exchange(ref _physicalProbeDeadlineMs, probeDeadlineMs);
+                    Diag($"TESTE FISICO: mova o mouse e clique nos proximos {PhysicalInputProbeDurationMs / 1000}s; resultado sera registrado automaticamente.");
 
                     RefreshDeviceSummary(context);
                     Diag($"entradas: {_deviceSummary}");
@@ -610,6 +626,16 @@ namespace MouseMovementLibraries.InterceptionSupport
                 _running = false;
                 try { _worker?.Join(1500); } catch { }
                 _worker = null;
+
+                long probeDeadlineMs = Interlocked.Exchange(ref _physicalProbeDeadlineMs, 0);
+                if (probeDeadlineMs != 0)
+                {
+                    bool probeCompleted = Environment.TickCount64 >= probeDeadlineMs;
+                    string result = _probePhysicalStrokes > 0
+                        ? "captura fisica confirmada"
+                        : "nenhum evento fisico recebido; confirme que o mouse foi movido/clicado durante a janela";
+                    Diag($"{(probeCompleted ? "RESULTADO TESTE FISICO" : "TESTE FISICO INTERROMPIDO")}: {result}; eventos={_probePhysicalStrokes} movimentos={_probeMovementStrokes} botoes={_probeButtonStrokes}");
+                }
 
                 // Limpa o filtro explicitamente antes de fechar os handles: se o driver ficasse
                 // "preso" ao filtro, o mouse fisico ficaria congelado (sem ninguem para repassar).
@@ -685,15 +711,34 @@ namespace MouseMovementLibraries.InterceptionSupport
 
             RefreshDeviceSummary(context);
 
+            long probeDeadlineMs = Volatile.Read(ref _physicalProbeDeadlineMs);
+            bool probeActive = probeDeadlineMs != 0;
             if (_statPhysStrokes == 0 && _statCombinedSends == 0 && _statMacroFlushes == 0 &&
-                _statMacroDroppedNoDevice == 0 && _statSendFailures == 0 && _statRecvFailures == 0)
+                _statMacroDroppedNoDevice == 0 && _statSendFailures == 0 && _statRecvFailures == 0 && !probeActive)
                 return;
 
             Diag($"resumo 5s: fisicos={_statPhysStrokes} (dx={_statPhysDx} dy={_statPhysDy} botoes={_statPhysButtonStrokes}) " +
                  $"combinados={_statCombinedSends} macroFlush={_statMacroFlushes} (dx={_statMacroX} dy={_statMacroY}) " +
                  $"semDevice={_statMacroDroppedNoDevice} sendFail={_statSendFailures} recvFail={_statRecvFailures} " +
-                 $"device={_lastMouseDevice}");
+                 $"device={_lastMouseDevice} testeFisico(eventos={_probePhysicalStrokes},movimentos={_probeMovementStrokes},botoes={_probeButtonStrokes})");
 
+            if (probeActive && now >= probeDeadlineMs)
+            {
+                int physicalStrokes = Volatile.Read(ref _probePhysicalStrokes);
+                int movementStrokes = Volatile.Read(ref _probeMovementStrokes);
+                int buttonStrokes = Volatile.Read(ref _probeButtonStrokes);
+                string result = physicalStrokes > 0
+                    ? "captura fisica confirmada"
+                    : "nenhum evento fisico recebido; confirme que o mouse foi movido/clicado durante a janela";
+                Diag($"RESULTADO TESTE FISICO: {result}; eventos={physicalStrokes} movimentos={movementStrokes} botoes={buttonStrokes}");
+                Interlocked.CompareExchange(ref _physicalProbeDeadlineMs, 0, probeDeadlineMs);
+            }
+
+            ResetWorkerCounters();
+        }
+
+        private static void ResetWorkerCounters()
+        {
             _statPhysStrokes = 0;
             _statPhysButtonStrokes = 0;
             _statPhysDx = 0;
@@ -777,16 +822,25 @@ namespace MouseMovementLibraries.InterceptionSupport
 
         private static void HandleStroke(IntPtr context, int device, ref InterceptionMouseStroke stroke)
         {
+            if (Environment.TickCount64 < Volatile.Read(ref _physicalProbeDeadlineMs))
+                Interlocked.Increment(ref _probePhysicalStrokes);
+
             bool isRelativeMove = stroke.state == 0 && stroke.rolling == 0 && (stroke.flags & MouseMoveAbsoluteFlag) == 0;
 
             if (!isRelativeMove)
             {
+                if (Environment.TickCount64 < Volatile.Read(ref _physicalProbeDeadlineMs))
+                    Interlocked.Increment(ref _probeButtonStrokes);
+
                 // Botão/roda/absoluto: passa intacto (depois de escoar macro pendente para preservar ordem).
                 _statPhysButtonStrokes++;
                 FlushMacroMovement(context, device);
                 SendStroke(context, device, ref stroke);
                 return;
             }
+
+            if (Environment.TickCount64 < Volatile.Read(ref _physicalProbeDeadlineMs))
+                Interlocked.Increment(ref _probeMovementStrokes);
 
             _statPhysStrokes++;
             _statPhysDx += stroke.x;
