@@ -1,6 +1,8 @@
 using Other;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using LogLevel = Other.LogManager.LogLevel;
@@ -34,6 +36,7 @@ namespace MouseMovementLibraries.InterceptionSupport
 
         private const int PollTimeoutMs = 2;
         private const int SummaryIntervalMs = 5000;
+        private const string InterceptionZipUrl = "https://github.com/oblitum/Interception/releases/download/v1.0.1/Interception.zip";
 
         [StructLayout(LayoutKind.Explicit, Size = 20)]
         private struct InterceptionMouseStroke
@@ -186,6 +189,107 @@ namespace MouseMovementLibraries.InterceptionSupport
             return IntPtr.Zero;
         }
 
+        private static bool HasInterceptionDll()
+        {
+            string baseDir = AppContext.BaseDirectory;
+            return File.Exists(Path.Combine(baseDir, "interception.dll"))
+                || File.Exists(Path.Combine(baseDir, "bin", "interception.dll"))
+                || File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "interception.dll"));
+        }
+
+        private static string DownloadInterceptionZip()
+        {
+            string tempZip = Path.Combine(Path.GetTempPath(), "korvus_interception_v1.0.1.zip");
+            if (File.Exists(tempZip) && new FileInfo(tempZip).Length > 100_000)
+                return tempZip;
+
+            Diag($"baixando {InterceptionZipUrl}");
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("KorvusIA/1.0");
+            byte[] data = http.GetByteArrayAsync(InterceptionZipUrl).GetAwaiter().GetResult();
+            File.WriteAllBytes(tempZip, data);
+            Diag($"zip baixado: {data.Length} bytes -> {tempZip}");
+            return tempZip;
+        }
+
+        private static bool TryExtractZipEntry(string zipPath, string entrySuffix, string destPath)
+        {
+            using ZipArchive archive = ZipFile.OpenRead(zipPath);
+            ZipArchiveEntry? entry = archive.Entries.FirstOrDefault(e =>
+                e.FullName.Replace('\\', '/').EndsWith(entrySuffix, StringComparison.OrdinalIgnoreCase));
+            if (entry == null)
+                return false;
+
+            string? dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            entry.ExtractToFile(destPath, overwrite: true);
+            return true;
+        }
+
+        private static bool EnsureInterceptionDll(string reason)
+        {
+            string dest = Path.Combine(AppContext.BaseDirectory, "interception.dll");
+            try
+            {
+                Diag($"interception.dll ausente ({reason}); baixando release oficial v1.0.1...");
+                string zip = DownloadInterceptionZip();
+                bool ok = TryExtractZipEntry(zip, "library/x64/interception.dll", dest);
+                Diag(ok ? $"dll x64 extraida para {dest}" : "entrada library/x64/interception.dll nao encontrada no zip");
+                return ok && File.Exists(dest);
+            }
+            catch (Exception ex)
+            {
+                Diag($"download/extract da dll falhou: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool TryInstallInterceptionDriver()
+        {
+            try
+            {
+                string zip = DownloadInterceptionZip();
+                string tempDir = Path.Combine(Path.GetTempPath(), "korvus_interception_install");
+                Directory.CreateDirectory(tempDir);
+                string installer = Path.Combine(tempDir, "install-interception.exe");
+                if (!File.Exists(installer) || new FileInfo(installer).Length < 100_000)
+                {
+                    if (!TryExtractZipEntry(zip, "command line installer/install-interception.exe", installer))
+                    {
+                        Diag("installer nao encontrado no zip");
+                        return false;
+                    }
+                }
+
+                Diag($"executando install-interception.exe /install (elevado={Environment.IsPrivilegedProcess})");
+                var psi = new ProcessStartInfo
+                {
+                    FileName = installer,
+                    Arguments = "/install",
+                    UseShellExecute = true,
+                    Verb = Environment.IsPrivilegedProcess ? "" : "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    CreateNoWindow = true
+                };
+                using Process? proc = Process.Start(psi);
+                if (proc == null)
+                {
+                    Diag("installer nao iniciou");
+                    return false;
+                }
+
+                bool exited = proc.WaitForExit(60000);
+                Diag($"installer terminou={exited} exit={(exited ? proc.ExitCode : -1)}");
+                return exited && proc.ExitCode == 0;
+            }
+            catch (Exception ex)
+            {
+                Diag($"instalacao automatica do driver falhou: {ex.Message}");
+                return false;
+            }
+        }
+
         private static IntPtr GetInterceptionDllHandle()
         {
             string baseDir = AppContext.BaseDirectory;
@@ -279,15 +383,37 @@ namespace MouseMovementLibraries.InterceptionSupport
 
                 Diag($"=== CONNECT === exe={Environment.ProcessPath} elevado={Environment.IsPrivilegedProcess} versao={typeof(InterceptionMouseManager).Assembly.GetName().Version}");
 
+                if (!HasInterceptionDll())
+                {
+                    if (!EnsureInterceptionDll("connect"))
+                    {
+                        Diag("falha: sem interception.dll e download automatico nao funcionou");
+                        LogManager.Log(LogLevel.Error,
+                            "Interception: interception.dll ausente e o download automático falhou. Baixe o Interception v1.0.1 e coloque interception.dll (x64) ao lado do Korvus.exe.",
+                            true, 9000);
+                        return false;
+                    }
+                }
+
                 try
                 {
                     IntPtr context = interception_create_context();
                     if (context == IntPtr.Zero)
                     {
-                        Diag("create_context retornou 0 (driver nao instalado / sem privilegio / PC nao reiniciado apos instalar)");
-                        LogManager.Log(LogLevel.Error,
-                            "Interception: driver não respondeu. Instale o Interception (install-interception.exe /install) e reinicie o PC.",
-                            true, 7000);
+                        Diag("create_context retornou 0; tentando instalar o driver automaticamente");
+                        bool installed = TryInstallInterceptionDriver();
+                        if (installed)
+                        {
+                            LogManager.Log(LogLevel.Warning,
+                                "Interception: driver instalado automaticamente. REINICIE o PC e selecione Interception novamente.",
+                                true, 9000);
+                        }
+                        else
+                        {
+                            LogManager.Log(LogLevel.Error,
+                                "Interception: driver não respondeu e a instalação automática falhou. Rode install-interception.exe /install como admin e reinicie o PC.",
+                                true, 9000);
+                        }
                         return false;
                     }
 
