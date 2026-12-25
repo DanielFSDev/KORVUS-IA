@@ -186,6 +186,26 @@ namespace MouseMovementLibraries.InterceptionSupport
             return IntPtr.Zero;
         }
 
+        private static IntPtr GetInterceptionDllHandle()
+        {
+            string baseDir = AppContext.BaseDirectory;
+            string[] candidates =
+            {
+                Path.Combine(baseDir, "interception.dll"),
+                Path.Combine(baseDir, "bin", "interception.dll"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "interception.dll"),
+                "interception.dll",
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (NativeLibrary.TryLoad(candidate, out IntPtr handle))
+                    return handle;
+            }
+
+            return IntPtr.Zero;
+        }
+
         private static int FindActiveMouseDevice(IntPtr context)
         {
             IntPtr buffer = Marshal.AllocHGlobal(1024);
@@ -222,7 +242,11 @@ namespace MouseMovementLibraries.InterceptionSupport
                     if (size > 0)
                     {
                         int len = (int)Math.Min(size, 256u);
-                        string hwid = Marshal.PtrToStringAnsi(buffer, len)?.Trim('\0') ?? "";
+                        string hwid;
+                        if (len >= 4 && Marshal.ReadByte(buffer, 1) == 0 && Marshal.ReadByte(buffer, 3) == 0)
+                            hwid = Marshal.PtrToStringUni(buffer, len / 2)?.Trim('\0') ?? "";
+                        else
+                            hwid = Marshal.PtrToStringAnsi(buffer, len)?.Trim('\0') ?? "";
                         Diag($"device {device}: hwid len={size} '{hwid}' filtro=0x{filter:X4}");
                     }
                     else
@@ -268,7 +292,23 @@ namespace MouseMovementLibraries.InterceptionSupport
                     }
 
                     Diag($"context ok 0x{context.ToInt64():X}");
-                    interception_set_filter(context, MousePredicatePtr, FilterMouseAll);
+
+                    // Prefer o predicado nativo exportado pela própria DLL (mesmo usado nos samples oficiais).
+                    // Se o callback gerenciado falhar em algum cenário, o nativo ainda aplica o filtro.
+                    IntPtr predicatePtr = MousePredicatePtr;
+                    IntPtr dllHandle = GetInterceptionDllHandle();
+                    if (dllHandle != IntPtr.Zero &&
+                        NativeLibrary.TryGetExport(dllHandle, "interception_is_mouse", out IntPtr nativePredicate))
+                    {
+                        predicatePtr = nativePredicate;
+                        Diag("predicado: nativo interception_is_mouse");
+                    }
+                    else
+                    {
+                        Diag("predicado: callback gerenciado (fallback)");
+                    }
+
+                    interception_set_filter(context, predicatePtr, FilterMouseAll);
                     Diag("filtro MOUSE_ALL aplicado; probe de devices 11..20:");
                     LogDeviceProbe(context);
 
@@ -285,6 +325,10 @@ namespace MouseMovementLibraries.InterceptionSupport
                     {
                         ushort applied = interception_get_filter(context, activeMouse);
                         Diag($"device escolhido: {activeMouse} filtro=0x{applied:X4}");
+                        if (applied == 0)
+                        {
+                            Diag("AVISO: filtro do device ativo continua 0 apos set_filter (driver/DLL incompativeis ou filtro recusado)");
+                        }
                         LogManager.Log(LogLevel.Info,
                             $"Interception ativo: mouse device {activeMouse}, filtro 0x{applied:X4} — movimento físico + macro combinados em um único evento.",
                             true, 3500);
