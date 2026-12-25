@@ -9,7 +9,8 @@ namespace Korvus.Class
         private static readonly HashSet<string> SupportedMouseMovementMethods = new(StringComparer.Ordinal)
         {
             DefaultMouseMovementMethod,
-            "Arduino"
+            "Arduino",
+            "Interception"
         };
 
         public static string NormalizeMouseMovementMethod(string? method)

@@ -121,6 +121,7 @@ namespace Korvus
             try { Korvus.MainWindow.SaveSessionOnExit(); } catch { }
             try { global::InputLogic.MouseManager.EmergencyReleaseMouseButton(); } catch { }
             try { global::MouseMovementLibraries.ArduinoSupport.ArduinoManager.Dispose(); } catch { }
+            try { global::MouseMovementLibraries.InterceptionSupport.InterceptionMouseManager.Dispose(); } catch { }
 
             if (_timerResolutionRaised)
             {

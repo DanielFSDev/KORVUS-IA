@@ -5,6 +5,7 @@ using Korvus.UILibrary;
 using Class;
 using InputLogic;
 using MouseMovementLibraries.ArduinoSupport;
+using MouseMovementLibraries.InterceptionSupport;
 using Other;
 using System.Windows;
 using System.Windows.Controls;
@@ -324,6 +325,7 @@ namespace Korvus.Controls
 
                     _mainWindow.AddDropdownItem(d, AimSettings.DefaultMouseMovementMethod);
                     _mainWindow.AddDropdownItem(d, "Arduino");
+                    _mainWindow.AddDropdownItem(d, "Interception");
 
                     d.DropdownBox.SelectionChanged += (s, e) =>
                     {
@@ -615,6 +617,9 @@ namespace Korvus.Controls
             if (selectedMethod != "Arduino")
                 ArduinoManager.Dispose();
 
+            if (selectedMethod != "Interception")
+                InterceptionMouseManager.Dispose();
+
             MouseManager.ClearRuntimeFallback();
             Dictionary.dropdownState["Mouse Movement Method"] = selectedMethod;
 
@@ -622,6 +627,7 @@ namespace Korvus.Controls
             {
                 "LG HUB" => new LGHubMain().Load(),
                 "Arduino" => ArduinoManager.Connect(),
+                "Interception" => InterceptionMouseManager.Connect(),
                 _ => true
             };
 
@@ -631,6 +637,8 @@ namespace Korvus.Controls
                     LGMouse.Close();
                 else if (selectedMethod == "Arduino")
                     ArduinoManager.Dispose();
+                else if (selectedMethod == "Interception")
+                    InterceptionMouseManager.Dispose();
 
                 ScheduleFallbackToDefaultMethod();
                 return;

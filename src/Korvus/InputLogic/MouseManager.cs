@@ -3,6 +3,7 @@ using Korvus.MouseMovementLibraries.GHubSupport;
 using Korvus.MouseMovementLibraries.StandardMouseSupport;
 using Class;
 using MouseMovementLibraries.ArduinoSupport;
+using MouseMovementLibraries.InterceptionSupport;
 using Other;
 using System.Drawing;
 
@@ -43,8 +44,9 @@ namespace InputLogic
         // Calibrated for crisp strafe tracking without overshoot in both 3rd-person and 1st-person ADS.
         private const double BaseResponseRate = 30.0;
         private const double ReferenceSensitivity = 50.0;
-        private const double ReversalDampWindowMs = 65.0;
-        private const double ReversalDampMinPrevStepPx = 8.0;
+        private const double ReversalDampWindowMs = 160.0;
+        private const double ReversalStreakResetMs = 260.0;
+        private const double ReversalDampMinPrevStepPx = 5.0;
         private const double ReversalDampFactor = 0.60;
         private const double StrongReversalDampFactor = 0.55;
 
@@ -52,6 +54,10 @@ namespace InputLogic
 
         private static int _lastTargetSignX = 0;
         private static int _lastTargetSignY = 0;
+        private static int _reversalStreakX = 0;
+        private static int _reversalStreakY = 0;
+        private static long _lastReversalTicksX = 0;
+        private static long _lastReversalTicksY = 0;
         private static long _lastMoveTicks = 0;
         private static int _prevDetectedX = int.MinValue;
         private static int _prevDetectedY = int.MinValue;
@@ -80,6 +86,36 @@ namespace InputLogic
             double t = Math.Clamp((distancePx - Math.Max(0.0, deadzonePx)) / slowdownRadiusPx, 0.0, 1.0);
             double smooth = t * t * (3.0 - (2.0 * t));
             return 0.78 + (0.22 * smooth);
+        }
+
+        internal static double ComputeReversalDampFactor(
+            bool signReversed,
+            double sinceLastMoveMs,
+            double prevStepAbsPx,
+            bool strongLock,
+            ref int reversalStreak,
+            ref long lastReversalTicks,
+            long nowTicks)
+        {
+            double sinceLastReversalMs = lastReversalTicks > 0
+                ? (nowTicks - lastReversalTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
+                : double.MaxValue;
+
+            if (sinceLastReversalMs > ReversalStreakResetMs)
+                reversalStreak = 0;
+
+            if (!signReversed || sinceLastMoveMs > ReversalDampWindowMs || prevStepAbsPx < ReversalDampMinPrevStepPx)
+                return 1.0;
+
+            reversalStreak = Math.Min(reversalStreak + 1, 4);
+            lastReversalTicks = nowTicks;
+
+            return reversalStreak switch
+            {
+                1 => strongLock ? StrongReversalDampFactor : ReversalDampFactor,
+                2 => strongLock ? 0.38 : 0.42,
+                _ => 0.26
+            };
         }
 
         internal static double ComputeEffectiveAimGain(double sensitivity, double dtSeconds, double slowdownFactor, bool strongLock = false)
@@ -180,6 +216,10 @@ namespace InputLogic
                 previousStepY = 0;
                 _lastTargetSignX = 0;
                 _lastTargetSignY = 0;
+                _reversalStreakX = 0;
+                _reversalStreakY = 0;
+                _lastReversalTicksX = 0;
+                _lastReversalTicksY = 0;
                 _errorRef = 0;
                 _prevDetectedX = int.MinValue;
                 _prevDetectedY = int.MinValue;
@@ -261,6 +301,10 @@ namespace InputLogic
                     return (
                         () => ExecuteInjectedLeftClick(isDown: true, () => ArduinoManager.SendClick(true)),
                         () => ExecuteInjectedLeftClick(isDown: false, () => ArduinoManager.SendClick(false)));
+                case "Interception":
+                    return (
+                        () => ExecuteInjectedLeftClick(isDown: true, () => InterceptionMouseManager.SendClick(true)),
+                        () => ExecuteInjectedLeftClick(isDown: false, () => InterceptionMouseManager.SendClick(false)));
                 default:
                     return (
                         () => StandardMouse.Click(true),
@@ -719,6 +763,10 @@ namespace InputLogic
                     _residualY = 0;
                     previousStepX = 0;
                     previousStepY = 0;
+                    _reversalStreakX = 0;
+                    _reversalStreakY = 0;
+                    _lastReversalTicksX = 0;
+                    _lastReversalTicksY = 0;
                     _errorRef = 0;
                     if (!AimSettings.AutoTrigger && !AimSettings.SprayMode)
                         ResetSprayState();
@@ -772,15 +820,12 @@ namespace InputLogic
                 int curSignX = Math.Sign(targetX);
                 int curSignY = Math.Sign(targetY);
 
-                // Anti-oscillation damping: cuts overshoot ping-pong when the crosshair crosses over the target.
-                if (sinceLastMoveMs <= ReversalDampWindowMs)
-                {
-                    double damp = strongEnemyLock ? StrongReversalDampFactor : ReversalDampFactor;
-                    if (_lastTargetSignX != 0 && curSignX != 0 && curSignX != _lastTargetSignX && Math.Abs(previousStepX) >= ReversalDampMinPrevStepPx)
-                        stepXd *= damp;
-                    if (_lastTargetSignY != 0 && curSignY != 0 && curSignY != _lastTargetSignY && Math.Abs(previousStepY) >= ReversalDampMinPrevStepPx)
-                        stepYd *= damp;
-                }
+                // Progressive anti-oscillation damping: catches 60-100 FPS 1st-person ADS ping-pong
+                // without slowing down initial single-direction target snap.
+                bool reversedX = _lastTargetSignX != 0 && curSignX != 0 && curSignX != _lastTargetSignX;
+                bool reversedY = _lastTargetSignY != 0 && curSignY != 0 && curSignY != _lastTargetSignY;
+                stepXd *= ComputeReversalDampFactor(reversedX, sinceLastMoveMs, Math.Abs(previousStepX), strongEnemyLock, ref _reversalStreakX, ref _lastReversalTicksX, nowTicks);
+                stepYd *= ComputeReversalDampFactor(reversedY, sinceLastMoveMs, Math.Abs(previousStepY), strongEnemyLock, ref _reversalStreakY, ref _lastReversalTicksY, nowTicks);
                 _lastTargetSignX = curSignX;
                 _lastTargetSignY = curSignY;
                 _lastMoveTicks = nowTicks;
@@ -916,6 +961,31 @@ namespace InputLogic
                             string detail = error == null
                                 ? "Arduino falhou durante movimento."
                                 : $"Arduino falhou durante movimento: {error}";
+                            FallbackToDefault(detail);
+                            StandardMouse.Move(moveX, moveY);
+                        }
+                        break;
+                    }
+
+                    case "Interception":
+                    {
+                        bool queued;
+                        string? error = null;
+                        try
+                        {
+                            queued = InterceptionMouseManager.SendMove(moveX, moveY);
+                        }
+                        catch (Exception ex)
+                        {
+                            queued = false;
+                            error = ex.Message;
+                        }
+
+                        if (!queued)
+                        {
+                            string detail = error == null
+                                ? "Interception falhou durante movimento."
+                                : $"Interception falhou durante movimento: {error}";
                             FallbackToDefault(detail);
                             StandardMouse.Move(moveX, moveY);
                         }

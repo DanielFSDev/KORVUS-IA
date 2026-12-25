@@ -1680,6 +1680,7 @@ namespace Korvus
             _rawMouseInputListener.Dispose();
             LGMouse.Close();
             global::MouseMovementLibraries.ArduinoSupport.ArduinoManager.Dispose();
+            global::MouseMovementLibraries.InterceptionSupport.InterceptionMouseManager.Dispose();
 
             if (_bindingManager.IsValueCreated)
             {
@@ -2285,7 +2286,8 @@ namespace Korvus
                 (uiManager.D_MouseMovementMethod, "Mouse Movement Method", new Dictionary<string, int>
                 {
                     ["Redragon (SendInput)"] = 0,
-                    ["Arduino"] = 1
+                    ["Arduino"] = 1,
+                    ["Interception"] = 2
                 }),
                 (uiManager.D_ScreenCaptureMethod, "Screen Capture Method", new Dictionary<string, int>
                 {
