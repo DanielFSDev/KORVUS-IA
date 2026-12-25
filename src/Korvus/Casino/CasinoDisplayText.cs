@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Korvus.Casino
@@ -5,6 +6,8 @@ namespace Korvus.Casino
     // Somente exibição: as chaves internas e o CSV continuam sem acento.
     internal static partial class CasinoDisplayText
     {
+        private static readonly CultureInfo PtBr = CultureInfo.GetCultureInfo("pt-BR");
+
         private static readonly (string From, string To)[] Words =
         {
             ("Duzias", "Dúzias"), ("Duzia", "Dúzia"), ("duzias", "dúzias"), ("duzia", "dúzia"),
@@ -29,6 +32,65 @@ namespace Korvus.Casino
 
         public static string DescribeSpin(RouletteSpinRow spin) =>
             spin.Number == 0 ? "Zero" : $"{Pretty(spin.Parity)}, {Pretty(spin.Dozen)} dúzia";
+
+        public static string FormatChipLabel(int chipValue) => CasinoSettings.NormalizeSimulationChipValue(chipValue) switch
+        {
+            100_000 => "100k",
+            50_000 => "50k",
+            25_000 => "25k",
+            5_000 => "5k",
+            _ => "1k"
+        };
+
+        public static long ComputeChipMoney(int units, int chipValue) =>
+            (long)units * CasinoSettings.NormalizeSimulationChipValue(chipValue);
+
+        public static long ScalePaperBase1kProfit(int profitBase1k, int chipValue) =>
+            (long)profitBase1k * (CasinoSettings.NormalizeSimulationChipValue(chipValue) / 1_000);
+
+        public static string FormatMoneyCompact(long amount, bool signed = true)
+        {
+            if (amount == 0)
+                return "$0";
+
+            string sign = amount < 0 ? "-" : (signed ? "+" : string.Empty);
+            long abs = Math.Abs(amount);
+
+            if (abs >= 1_000_000)
+            {
+                if (abs % 1_000_000 == 0)
+                    return $"{sign}${(abs / 1_000_000).ToString("N0", PtBr)}M";
+
+                double millions = abs / 1_000_000.0;
+                return $"{sign}${millions.ToString("0.##", PtBr)}M";
+            }
+
+            if (abs >= 1_000)
+            {
+                if (abs % 1_000 == 0)
+                    return $"{sign}${(abs / 1_000).ToString("N0", PtBr)}k";
+
+                double thousands = abs / 1_000.0;
+                return $"{sign}${thousands.ToString("0.##", PtBr)}k";
+            }
+
+            return $"{sign}${abs.ToString("N0", PtBr)}";
+        }
+
+        public static string FormatMoneyExact(long amount, bool signed = true)
+        {
+            if (amount == 0)
+                return "$0";
+
+            string sign = amount < 0 ? "-" : (signed ? "+" : string.Empty);
+            return $"{sign}${Math.Abs(amount).ToString("N0", PtBr)}";
+        }
+
+        public static string FormatChipMoney(int units, int chipValue, bool signed = true) =>
+            FormatMoneyCompact(ComputeChipMoney(units, chipValue), signed);
+
+        public static string FormatChipMoneyExact(int units, int chipValue, bool signed = true) =>
+            FormatMoneyExact(ComputeChipMoney(units, chipValue), signed);
 
         // Tira o prefixo repetido ("ATIVO (...) — ", "SIMULAÇÃO • ") porque o cartão já diz o modo.
         public static string ShortStatus(string? status)

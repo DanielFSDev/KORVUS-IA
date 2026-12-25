@@ -266,4 +266,110 @@ public sealed class CasinoAutoBetControllerTests
         tracker.AcknowledgeLossStreak();
         Assert.Contains("Stop-Loss", tracker.GetStopReason(settings, "Auto-Aposta"));
     }
+
+    [Fact]
+    public void Non16By9Resolution_ProjectsTableAndHudRegionsAccurately()
+    {
+        // 16:9 stays exact identity
+        var ref1 = RouletteCore.TableCoordsNorm["1"];
+        Assert.True(RouletteCore.TryGetTableCoordNorm("1", 1920, 1080, out double x169, out double y169));
+        Assert.Equal(ref1.X, x169, 6);
+        Assert.Equal(ref1.Y, y169, 6);
+        Assert.Equal(1.0, RouletteCore.GetUiScale(1920, 1080), 6);
+
+        // 1080x1080 (1:1 stretched) matches real ROB RUN captures within a few pixels
+        Assert.True(RouletteCore.TryGetTableCoordNorm("3", 1080, 1080, out double x3, out double y3));
+        Assert.InRange(y3 * 1080, 355, 366); // measured ~360px
+        Assert.InRange(x3 * 1080, 170, 185); // measured ~177px
+
+        Assert.True(RouletteCore.TryGetTableCoordNorm("preto", 1080, 1080, out double xPreto, out double yPreto));
+        Assert.InRange(xPreto * 1080, 455, 468); // measured ~461.5px
+        Assert.InRange(yPreto * 1080, 668, 682); // measured ~675.5px
+
+        // Diamond ROI at 1080x1080 frames the result digits (~cy=117, digits y=[104..130])
+        var (dx0, dy0, dx1, dy1) = RouletteVisionEngine.GetDiamondRoi(1080, 1080);
+        Assert.InRange((dy0 + dy1) / 2.0, 113, 121);
+        Assert.True(dy0 <= 104 && dy1 >= 130);
+        Assert.True(dx0 <= 525 && dx1 >= 555);
+    }
+
+    [Fact]
+    public async Task Square1080x1080_DetectsOpenTableAndClicksProjectedCells()
+    {
+        const int sw = 1080, sh = 1080;
+        CapturedWindowFrame PaintSquare(bool table, bool countdown, int total)
+        {
+            var px = new byte[sw * sh * 4];
+            void Fill(int x0, int y0, int x1, int y1, byte r, byte g, byte b)
+            {
+                x0 = Math.Clamp(x0, 0, sw); x1 = Math.Clamp(x1, 0, sw);
+                y0 = Math.Clamp(y0, 0, sh); y1 = Math.Clamp(y1, 0, sh);
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++)
+                    {
+                        int i = (y * sw + x) * 4;
+                        px[i] = b; px[i + 1] = g; px[i + 2] = r; px[i + 3] = 255;
+                    }
+            }
+
+            Fill(0, 0, sw, sh, 30, 120, 60);
+            if (table)
+            {
+                for (int n = 1; n <= 36; n++)
+                {
+                    RouletteCore.TryGetTableCoordNorm(n.ToString(CultureInfo.InvariantCulture), sw, sh, out double nx, out double ny);
+                    int cx = (int)Math.Round(nx * sw), cy = (int)Math.Round(ny * sh);
+                    if (RouletteCore.RedNumbers.Contains(n)) Fill(cx - 24, cy - 24, cx + 24, cy + 24, 210, 40, 30);
+                    else Fill(cx - 24, cy - 24, cx + 24, cy + 24, 30, 28, 25);
+                }
+            }
+            if (countdown) Fill(520, 37, 560, 69, 255, 255, 255);
+            Fill(998, 103, 1046, 118, 250, 190, 40);
+            if (total > 0) Fill(970, 103, 995, 118, 250, 190, 40);
+            return new CapturedWindowFrame(new IntPtr(77), 0, 0, sw, sh, px, "ROB RUN");
+        }
+
+        var open = PaintSquare(table: true, countdown: true, total: 0);
+        var openBet = PaintSquare(table: true, countdown: true, total: 1);
+        var closed = PaintSquare(table: true, countdown: false, total: 0);
+
+        Assert.True(RouletteTableDetector.IsBettingOpen(open));
+        Assert.False(RouletteTableDetector.IsBettingOpen(closed));
+        Assert.True(RouletteTableDetector.HasTotalBetChanged(
+            RouletteTableDetector.ReadTotalBetMask(open),
+            RouletteTableDetector.ReadTotalBetMask(openBet)));
+
+        var env = new SquareFakeTable(open, openBet);
+        var bet = await new CasinoAutoBetController(env).ExecuteBetAsync(
+            new[] { "vermelho", "17" }, new CasinoSettings(), 1, CancellationToken.None);
+
+        Assert.True(bet.Placed, bet.Status);
+        Assert.Equal(2, env.Clicks.Count);
+        RouletteCore.TryGetTableCoordNorm("vermelho", sw, sh, out double vx, out double vy);
+        RouletteCore.TryGetTableCoordNorm("17", sw, sh, out double n17x, out double n17y);
+        Assert.Equal(((int)Math.Round(vx * sw), (int)Math.Round(vy * sh)), env.Clicks[0]);
+        Assert.Equal(((int)Math.Round(n17x * sw), (int)Math.Round(n17y * sh)), env.Clicks[1]);
+    }
+
+    private sealed class SquareFakeTable : ICasinoBetEnvironment
+    {
+        private readonly CapturedWindowFrame _before;
+        private readonly CapturedWindowFrame _after;
+        public (int X, int Y) Cursor;
+        public List<(int X, int Y)> Clicks { get; } = new();
+
+        public SquareFakeTable(CapturedWindowFrame before, CapturedWindowFrame after)
+        {
+            _before = before;
+            _after = after;
+        }
+
+        public CapturedWindowFrame? Capture(string windowTitle, string? windowClass) =>
+            Clicks.Count > 0 ? _after : _before;
+        public bool IsForeground(IntPtr hwnd) => true;
+        public bool MoveCursor(int x, int y) { Cursor = (x, y); return true; }
+        public (int X, int Y)? GetCursorPosition() => Cursor;
+        public Task<bool> ClickAsync() { Clicks.Add(Cursor); return Task.FromResult(true); }
+        public Task DelayAsync(int ms, CancellationToken ct) { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; }
+    }
 }

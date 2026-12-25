@@ -422,10 +422,9 @@ namespace Korvus.Casino
             if (IsBackgroundClass(label))
                 return new List<CasinoOnnxDetection>();
 
-            return new List<CasinoOnnxDetection>
-            {
-                new(label, bestIdx, conf, 0.5, 0.162, 0.08, 0.06)
-            };
+            return info.UseDiamondRoi
+                ? new List<CasinoOnnxDetection> { new(label, bestIdx, conf, 0.5, 0.5, 1.0, 1.0) }
+                : new List<CasinoOnnxDetection> { new(label, bestIdx, conf, 0.5, 0.162, 0.08, 0.06) };
         }
 
         private static bool IsBackgroundClass(string label)

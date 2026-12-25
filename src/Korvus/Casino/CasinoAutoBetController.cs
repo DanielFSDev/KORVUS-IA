@@ -193,7 +193,6 @@ namespace Korvus.Casino
                     int sinceTableCheckMs = 0;
                     foreach (string target in validTargets)
                     {
-                        var norm = RouletteCore.TableCoordsNorm[target];
                         int weight = targetWeights != null && targetWeights.TryGetValue(target, out int w) && w > 0 ? w : 1;
                         bool moved = false;
 
@@ -235,8 +234,13 @@ namespace Korvus.Casino
 
                             if (!moved)
                             {
-                                cursorX = frame.Left + (int)Math.Round(norm.X * frame.Width);
-                                cursorY = frame.Top + (int)Math.Round(norm.Y * frame.Height);
+                                if (!RouletteCore.TryGetTableCoordNorm(target, frame.Width, frame.Height, out double normX, out double normY))
+                                {
+                                    interruption = $"Alvo inválido na mesa: {target}";
+                                    break;
+                                }
+                                cursorX = frame.Left + (int)Math.Round(normX * frame.Width);
+                                cursorY = frame.Top + (int)Math.Round(normY * frame.Height);
                                 if (!_env.MoveCursor(cursorX, cursorY))
                                 {
                                     interruption = "Falha ao mover cursor (SendInput)";

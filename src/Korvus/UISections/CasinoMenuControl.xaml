@@ -100,6 +100,37 @@
             </Setter>
         </Style>
 
+        <!-- Seletor rápido de ficha na simulação -->
+        <Style x:Key="ChipPill" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource TextSoft}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="GroupName" Value="LiveSimulationChip"/>
+            <Setter Property="Margin" Value="4,0,0,0"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="8" Padding="10,0" Height="26" Background="{StaticResource SurfaceRaised}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceHover}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextStrong}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource Mint}"/>
+                                <Setter Property="Foreground" Value="#FF0B0D12"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Botão principal. Tag "on" = leitor ligado (vira ação de desligar) -->
         <Style x:Key="PrimaryButton" TargetType="Button">
             <Setter Property="Foreground" Value="White"/>
@@ -598,15 +629,36 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock x:Name="LiveScoreLabel" Text="Saldo real" Style="{StaticResource Body}" FontWeight="Bold" HorizontalAlignment="Left"/>
-                                    <TextBlock x:Name="LiveScoreHitsText" Text="Nenhuma aposta" Style="{StaticResource Caption}"/>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock x:Name="LiveScoreLabel" Text="Saldo real" Style="{StaticResource Body}" FontWeight="Bold" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="LiveScoreHitsText" Text="Nenhuma aposta" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                                 <TextBlock x:Name="LiveScoreValueText" Grid.Column="1" Text="0" Foreground="{StaticResource TextStrong}"
-                                           FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
+                                           FontSize="18" FontWeight="Bold" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>
                     </Grid>
+
+                    <!-- Valor da ficha na simulação (visível com Simulação ligada) -->
+                    <Border x:Name="SimulationChipBar" Style="{StaticResource Card}" Padding="14,8" Margin="0,10,0,0" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                <TextBlock Text="Valor da ficha (simulação)" Style="{StaticResource Body}" FontWeight="Bold" HorizontalAlignment="Left"/>
+                                <TextBlock x:Name="SimulationChipSummaryText" Text="1 un. = $1k" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <RadioButton x:Name="Chip1kButton" Content="1k" Tag="1000" Style="{StaticResource ChipPill}" Checked="LiveChipPill_Checked"/>
+                                <RadioButton x:Name="Chip5kButton" Content="5k" Tag="5000" Style="{StaticResource ChipPill}" Checked="LiveChipPill_Checked"/>
+                                <RadioButton x:Name="Chip25kButton" Content="25k" Tag="25000" Style="{StaticResource ChipPill}" Checked="LiveChipPill_Checked"/>
+                                <RadioButton x:Name="Chip50kButton" Content="50k" Tag="50000" Style="{StaticResource ChipPill}" Checked="LiveChipPill_Checked"/>
+                                <RadioButton x:Name="Chip100kButton" Content="100k" Tag="100000" Style="{StaticResource ChipPill}" Checked="LiveChipPill_Checked"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
                 </StackPanel>
 
                 <!-- ==================== DESEMPENHO ==================== -->
@@ -617,12 +669,22 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Resultado das indicações" Style="{StaticResource CardTitle}"/>
                                     <TextBlock x:Name="SummarySourceSubtitleText" Style="{StaticResource Caption}"/>
                                 </StackPanel>
-                                <ComboBox x:Name="SummarySourceComboBox" Grid.Column="1" Width="190" Style="{StaticResource Picker}"
+                                <ComboBox x:Name="SimulationChipComboBox" Grid.Column="1" Width="116" Margin="0,0,8,0" Style="{StaticResource Picker}"
+                                          ToolTip="Valor de cada ficha (1 un.) para calcular o lucro simulado"
+                                          SelectionChanged="SimulationChipComboBox_SelectionChanged">
+                                    <ComboBoxItem Content="Ficha 1k" Tag="1000"/>
+                                    <ComboBoxItem Content="Ficha 5k" Tag="5000"/>
+                                    <ComboBoxItem Content="Ficha 25k" Tag="25000"/>
+                                    <ComboBoxItem Content="Ficha 50k" Tag="50000"/>
+                                    <ComboBoxItem Content="Ficha 100k" Tag="100000"/>
+                                </ComboBox>
+                                <ComboBox x:Name="SummarySourceComboBox" Grid.Column="2" Width="184" Style="{StaticResource Picker}"
                                           SelectionChanged="SummarySourceComboBox_SelectionChanged">
                                     <ComboBoxItem Content="Histórico completo" Tag="CsvAllHistory"/>
                                     <ComboBoxItem Content="Última sessão" Tag="CsvLastSession"/>
@@ -964,6 +1026,20 @@
                                     <TextBlock Text="Miniatura do jogo na aba Ao vivo" Style="{StaticResource Caption}"/>
                                 </StackPanel>
                             </CheckBox>
+                            <Border Height="1" Background="{StaticResource Hairline}" Margin="0,4"/>
+                            <CheckBox x:Name="AntiAfkCheckBox" Style="{StaticResource SwitchRow}" Checked="AntiAfkSetting_Changed" Unchecked="AntiAfkSetting_Changed">
+                                <StackPanel>
+                                    <TextBlock Text="Anti-AFK no Cassino" Style="{StaticResource Body}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="Envia micro-movimento de mouse e toque seguro (Shift Dir.) ao ficar parado com o jogo em foco" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </CheckBox>
+                            <StackPanel x:Name="AntiAfkIntervalPanel" Margin="0,2,0,6" Visibility="Collapsed">
+                                <Grid>
+                                    <TextBlock Text="Intervalo de inatividade" Style="{StaticResource Body}"/>
+                                    <TextBlock x:Name="AntiAfkIntervalLabel" Text="90 s" Style="{StaticResource SliderValue}"/>
+                                </Grid>
+                                <Slider x:Name="AntiAfkIntervalSlider" Style="{StaticResource ThinSlider}" Minimum="30" Maximum="240" SmallChange="15" LargeChange="15" TickFrequency="15" Value="90" ValueChanged="AntiAfkSetting_Changed"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 

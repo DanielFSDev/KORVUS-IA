@@ -63,6 +63,7 @@ namespace Korvus.Casino
         private readonly CasinoOnnxModelEngine _secondaryOnnxEngine = new();
         private readonly RoulettePaperSimulator _simulator = new();
         private readonly CasinoAutoBetController _autoBet;
+        private readonly CasinoAntiAfkController _antiAfk = new();
         private readonly CasinoBetSessionTracker _realBetTracker = new();
         private readonly CasinoBetSessionTracker _virtualBetTracker = new();
 
@@ -425,6 +426,7 @@ namespace Korvus.Casino
             }
 
             CancelPendingAutoBet();
+            _antiAfk.Reset();
             try { cts?.Cancel(); } catch { }
 
             HideOverlay();
@@ -1002,6 +1004,7 @@ namespace Korvus.Casino
                     double onnxMinConf;
                     bool wantPreview;
                     bool wantOverlay;
+                    CasinoSettings antiAfkSettings;
 
                     lock (_stateLock)
                     {
@@ -1011,6 +1014,7 @@ namespace Korvus.Casino
                         onnxMinConf = _settings.OnnxMinConfidence;
                         wantPreview = _settings.ShowLivePreview;
                         wantOverlay = _settings.OverlayEnabled;
+                        antiAfkSettings = _settings.Clone();
                     }
 
                     CapturedWindowFrame? frame = WindowCaptureHelper.CaptureWindow(targetTitle, targetClass, ref captureBuffer);
@@ -1031,6 +1035,12 @@ namespace Korvus.Casino
                     {
                         _isWindowConnected = true;
                         _windowInfo = $"{frame.WindowTitle} ({frame.Width}x{frame.Height})";
+                    }
+
+                    if (antiAfkSettings.AntiAfkEnabled &&
+                        await _antiAfk.TryPulseIfIdleAsync(frame.Hwnd, antiAfkSettings, ct))
+                    {
+                        AddActivity("ANTIAFK", $"Pulso anti-AFK enviado após {antiAfkSettings.AntiAfkIntervalSeconds}s sem atividade (total: {_antiAfk.PulsesSent}).", "info");
                     }
 
                     RouletteDetectionResult? detection;

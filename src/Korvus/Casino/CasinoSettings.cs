@@ -23,12 +23,15 @@ namespace Korvus.Casino
 
         public bool OverlayEnabled { get; set; } = true;
         public bool ShowLivePreview { get; set; } = true;
+        public bool AntiAfkEnabled { get; set; } = false;
+        public int AntiAfkIntervalSeconds { get; set; } = 90;         // 30..240s
 
         public string PinnedStrategyKey { get; set; } = string.Empty; // empty = Auto #1
         public string RankingMode { get; set; } = "estavel";          // estavel | roi | saldo
         public int MovingWindow { get; set; } = 50;                   // 0 | 30 | 50 | 100
         public int WarmupSpins { get; set; } = 15;                    // 0 | 10 | 15 | 20
         public bool RequireProfit { get; set; } = true;
+        public int SimulationChipValue { get; set; } = 1_000;         // 1k | 5k | 25k | 50k | 100k
 
         // Auto-bet configuration (AutoBetEnabled itself is intentionally NEVER persisted as true)
         public double AutoBetDelaySeconds { get; set; } = 2.5;
@@ -93,11 +96,14 @@ namespace Korvus.Casino
             OnnxMinConfidence = OnnxMinConfidence,
             OverlayEnabled = OverlayEnabled,
             ShowLivePreview = ShowLivePreview,
+            AntiAfkEnabled = AntiAfkEnabled,
+            AntiAfkIntervalSeconds = AntiAfkIntervalSeconds,
             PinnedStrategyKey = PinnedStrategyKey,
             RankingMode = RankingMode,
             MovingWindow = MovingWindow,
             WarmupSpins = WarmupSpins,
             RequireProfit = RequireProfit,
+            SimulationChipValue = SimulationChipValue,
             AutoBetDelaySeconds = AutoBetDelaySeconds,
             AutoBetClickIntervalMs = AutoBetClickIntervalMs,
             AutoBetClicksPerTarget = AutoBetClicksPerTarget,
@@ -111,6 +117,11 @@ namespace Korvus.Casino
             AutoBetPauseOnMouseMove = AutoBetPauseOnMouseMove,
             AutoBetStopKey = AutoBetStopKey
         };
+
+        public static readonly int[] SupportedSimulationChipValues = { 1_000, 5_000, 25_000, 50_000, 100_000 };
+
+        public static int NormalizeSimulationChipValue(int value) =>
+            value is 1_000 or 5_000 or 25_000 or 50_000 or 100_000 ? value : 1_000;
 
         public static bool IsValidFunctionKey(string? key)
         {
@@ -145,6 +156,9 @@ namespace Korvus.Casino
 
             if (MovingWindow is not (0 or 30 or 50 or 100))
                 MovingWindow = 50;
+
+            SimulationChipValue = NormalizeSimulationChipValue(SimulationChipValue);
+            AntiAfkIntervalSeconds = Math.Clamp(AntiAfkIntervalSeconds, 30, 240);
 
             WarmupSpins = Math.Clamp(WarmupSpins, 0, 50);
             OnnxMinConfidence = Math.Clamp(OnnxMinConfidence, 0.15, 0.95);

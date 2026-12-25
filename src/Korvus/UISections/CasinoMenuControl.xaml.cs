@@ -41,6 +41,7 @@ namespace Korvus.Controls
         private MainWindow? _mainWindow;
         private CasinoManager? _manager;
         private readonly DispatcherTimer _sliderDebounceTimer;
+        private readonly DispatcherTimer _antiAfkDebounceTimer;
 
         private CasinoStateSnapshot? _pendingSnapshot;
         private int _renderScheduled;
@@ -54,6 +55,7 @@ namespace Korvus.Controls
         private IReadOnlyList<int> _lastEquityCurve = Array.Empty<int>();
         private double _lastChartWidth = -1;
         private double _lastChartHeight = -1;
+        private int _lastChartChipValue = 1_000;
         private bool _hasRenderedChart;
         private bool _isInitialized;
         private bool _suppressUiEvents;
@@ -75,6 +77,15 @@ namespace Korvus.Controls
             {
                 _sliderDebounceTimer.Stop();
                 CommitAutoBetSettings();
+            };
+            _antiAfkDebounceTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(250)
+            };
+            _antiAfkDebounceTimer.Tick += (_, _) =>
+            {
+                _antiAfkDebounceTimer.Stop();
+                CommitAntiAfkSettings();
             };
         }
 
@@ -183,7 +194,7 @@ namespace Korvus.Controls
             PopulateStrategyDropdown();
             RefreshOnnxModelsDropdown();
             SyncControlsFromSettings(_manager.Settings);
-            _manager.Start();
+            // Não inicia o leitor automaticamente ao abrir a aba para não pausar a assistência de mira FPS sem querer.
             RenderSnapshot(_manager.GetSnapshot());
         }
 
@@ -269,6 +280,9 @@ namespace Korvus.Controls
             {
                 OverlayCheckBox.IsChecked = s.OverlayEnabled;
                 LivePreviewCheckBox.IsChecked = s.ShowLivePreview;
+                AntiAfkCheckBox.IsChecked = s.AntiAfkEnabled;
+                AntiAfkIntervalSlider.Value = Math.Clamp(s.AntiAfkIntervalSeconds, 30, 240);
+                UpdateAntiAfkUiState();
                 RequireProfitCheckBox.IsChecked = s.RequireProfit;
                 TargetWindowTextBox.Text = s.TargetWindowTitle;
 
@@ -276,6 +290,7 @@ namespace Korvus.Controls
                 SelectByTag(RankingComboBox, s.RankingMode);
                 SelectByTag(WindowComboBox, s.MovingWindow.ToString(CultureInfo.InvariantCulture));
                 SelectByTag(WarmupComboBox, s.WarmupSpins.ToString(CultureInfo.InvariantCulture));
+                SyncSimulationChipControls(s.SimulationChipValue);
                 string engineTag = s.EngineMode switch
                 {
                     CasinoEngineMode.EnsembleNativePlusOnnx => "Ensemble",
@@ -319,6 +334,22 @@ namespace Korvus.Controls
             if (combo.Items.Count > 0)
                 combo.SelectedIndex = 0;
         }
+
+        private void SyncSimulationChipControls(int chipValue)
+        {
+            int normalized = CasinoSettings.NormalizeSimulationChipValue(chipValue);
+            string tag = normalized.ToString(CultureInfo.InvariantCulture);
+            SelectByTag(SimulationChipComboBox, tag);
+
+            Chip1kButton.IsChecked = normalized == 1_000;
+            Chip5kButton.IsChecked = normalized == 5_000;
+            Chip25kButton.IsChecked = normalized == 25_000;
+            Chip50kButton.IsChecked = normalized == 50_000;
+            Chip100kButton.IsChecked = normalized == 100_000;
+        }
+
+        private int ActiveSimulationChipValue =>
+            CasinoSettings.NormalizeSimulationChipValue(_manager?.Settings.SimulationChipValue ?? 1_000);
 
         private void UpdateAutoBetSliderLabelsFromSliders()
         {
@@ -368,7 +399,9 @@ namespace Korvus.Controls
             ReaderStateText.Text = !snap.IsRunning
                 ? "Leitor desligado"
                 : (snap.IsWindowConnected ? "Lendo a mesa" : "Procurando o jogo");
-            AimStateText.Text = snap.IsRunning ? "Mira pausada" : "Mira livre";
+            AimStateText.Text = snap.IsRunning
+                ? (settings?.AntiAfkEnabled == true ? "Mira pausada · Anti-AFK" : "Mira pausada")
+                : "Mira livre";
             ReaderStatusPanel.ToolTip = snap.WindowInfo;
 
             // Modos
@@ -403,13 +436,45 @@ namespace Korvus.Controls
             RealParoliText.Text = $"{rs.CurrentParoliMultiplier}x";
 
             bool showVirtual = snap.SimulationModeEnabled && snap.SummarySource == CasinoSummarySource.VirtualLive;
+            int chipValue = ActiveSimulationChipValue;
+            string chipLabel = CasinoDisplayText.FormatChipLabel(chipValue);
             int liveNet = showVirtual ? snap.SessionSummary.NetUnits : rs.NetUnits;
             int liveHits = showVirtual ? snap.SessionSummary.Hits : rs.Hits;
             int liveBets = showVirtual ? snap.SessionSummary.BetsSettled : rs.BetsSettled;
-            LiveScoreLabel.Text = showVirtual ? "Saldo virtual" : "Saldo real";
-            LiveScoreHitsText.Text = liveBets == 0 ? "Nenhuma aposta" : $"{liveHits} de {liveBets} acertos";
-            LiveScoreValueText.Text = FormatSigned(liveNet);
+            LiveScoreLabel.Text = showVirtual ? $"Saldo virtual ({chipLabel})" : "Saldo real";
+            if (showVirtual)
+            {
+                LiveScoreHitsText.Text = liveBets == 0
+                    ? "Nenhuma aposta"
+                    : $"{liveHits}/{liveBets} acertos ({FormatSigned(liveNet)} un.)";
+                LiveScoreValueText.Text = CasinoDisplayText.FormatChipMoney(liveNet, chipValue);
+                LiveScoreValueText.ToolTip = $"{CasinoDisplayText.FormatChipMoneyExact(liveNet, chipValue)} ({FormatSigned(liveNet)} un. · ficha {chipLabel})";
+            }
+            else
+            {
+                LiveScoreHitsText.Text = liveBets == 0 ? "Nenhuma aposta" : $"{liveHits} de {liveBets} acertos";
+                LiveScoreValueText.Text = FormatSigned(liveNet);
+                LiveScoreValueText.ToolTip = $"{FormatSigned(liveNet)} un.";
+            }
             LiveScoreValueText.Foreground = GetSignBrush(liveNet);
+
+            SimulationChipBar.Visibility = snap.SimulationModeEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if (snap.SimulationModeEnabled)
+            {
+                if (showVirtual)
+                {
+                    int virtualNet = snap.SessionSummary.NetUnits;
+                    SimulationChipSummaryText.Text =
+                        $"1 un. = ${chipLabel} · Lucro virtual: {CasinoDisplayText.FormatChipMoney(virtualNet, chipValue)} ({FormatSigned(virtualNet)} un.)";
+                    SimulationChipSummaryText.ToolTip =
+                        $"{CasinoDisplayText.FormatChipMoneyExact(virtualNet, chipValue)} com ficha de {chipLabel}";
+                }
+                else
+                {
+                    SimulationChipSummaryText.Text = $"1 un. = ${chipLabel}";
+                    SimulationChipSummaryText.ToolTip = $"Cada unidade na simulação equivale a ${chipLabel}";
+                }
+            }
 
             EngineStatusText.Text = snap.EngineStatus;
             EngineStatusText.ToolTip = snap.EngineStatus;
@@ -506,7 +571,7 @@ namespace Korvus.Controls
 
             // Ranking (só redesenha quando muda, para não quebrar cliques e dicas)
             string pinnedKey = settings?.PinnedStrategyKey ?? string.Empty;
-            string topKey = BuildTopStrategiesKey(snap.TopStrategies, pinnedKey) + "|" + rec.Key;
+            string topKey = BuildTopStrategiesKey(snap.TopStrategies, pinnedKey) + "|" + rec.Key + "|" + chipValue;
             if (!string.Equals(topKey, _lastTopStrategiesKey, StringComparison.Ordinal))
             {
                 _lastTopStrategiesKey = topKey;
@@ -516,7 +581,7 @@ namespace Korvus.Controls
                 {
                     bool isPinned = string.Equals(pinnedKey, st.Key, StringComparison.OrdinalIgnoreCase);
                     bool isActive = rec.IsActionable && string.Equals(rec.Key, st.Key, StringComparison.OrdinalIgnoreCase);
-                    TopStrategiesPanel.Children.Add(BuildStrategyRow(st, rank++, isPinned, isActive));
+                    TopStrategiesPanel.Children.Add(BuildStrategyRow(st, rank++, isPinned, isActive, chipValue));
                 }
             }
         }
@@ -573,9 +638,11 @@ namespace Korvus.Controls
             return $"{result} ({FormatSigned(outcome.NetUnits)} un.) com {CasinoDisplayText.Pretty(outcome.StrategyName)}\n{CasinoDisplayText.Pretty(outcome.TargetDescription)}";
         }
 
-        private Button BuildStrategyRow(StrategyState st, int rank, bool isPinned, bool isActive)
+        private Button BuildStrategyRow(StrategyState st, int rank, bool isPinned, bool isActive, int chipValue)
         {
-            int profit = st.Balance - RouletteCore.InitialBankroll;
+            int profitBase1k = st.Balance - RouletteCore.InitialBankroll;
+            long scaledProfit = CasinoDisplayText.ScalePaperBase1kProfit(profitBase1k, chipValue);
+            string chipLabel = CasinoDisplayText.FormatChipLabel(chipValue);
             double roiPct = RouletteCore.GetRoi(st) * 100.0;
             double hitPct = RouletteCore.GetHitRate(st) * 100.0;
 
@@ -604,13 +671,14 @@ namespace Korvus.Controls
             AddCell(1, isActive ? $"{name} (em uso)" : name, isActive ? MintBrush : TextStrong, bold: isActive || isPinned, right: false);
             AddCell(2, $"{hitPct.ToString("F0", PtBr)}% ({st.Hits} de {st.Bets})", TextSoft);
             AddCell(3, $"{(roiPct > 0 ? "+" : "")}{roiPct.ToString("F1", PtBr)}%", GetSignBrush(roiPct));
-            AddCell(4, $"{(profit > 0 ? "+" : "")}{profit.ToString("N0", PtBr)}", GetSignBrush(profit), bold: true);
+            AddCell(4, CasinoDisplayText.FormatMoneyCompact(scaledProfit), GetSignBrush(scaledProfit), bold: true);
 
+            string pinHint = isPinned ? "Clique para voltar à escolha automática" : "Clique para usar sempre esta estratégia";
             var row = new Button
             {
                 Style = (Style)FindResource("RankRow"),
                 Content = grid,
-                ToolTip = isPinned ? "Clique para voltar à escolha automática" : "Clique para usar sempre esta estratégia"
+                ToolTip = $"Saldo com ficha {chipLabel}: {CasinoDisplayText.FormatMoneyExact(scaledProfit)}\n{pinHint}"
             };
             if (isPinned)
                 row.Background = RowPinned;
@@ -742,10 +810,14 @@ namespace Korvus.Controls
 
         private void RenderSessionSummary(CasinoStateSnapshot snap)
         {
+            int chipValue = ActiveSimulationChipValue;
+            string chipLabel = CasinoDisplayText.FormatChipLabel(chipValue);
+
             _suppressUiEvents = true;
             try
             {
                 SelectByTag(SummarySourceComboBox, snap.SummarySource.ToString());
+                SyncSimulationChipControls(chipValue);
             }
             finally
             {
@@ -755,9 +827,10 @@ namespace Korvus.Controls
             var sum = snap.SessionSummary;
             SummarySourceSubtitleText.Text = sum.SourceLabel.Replace("CSV • ", string.Empty, StringComparison.Ordinal);
 
-            SummaryNetProfitText.Text = $"{FormatSigned(sum.NetUnits)} un.";
+            SummaryNetProfitText.Text = CasinoDisplayText.FormatChipMoney(sum.NetUnits, chipValue);
             SummaryNetProfitText.Foreground = GetSignBrush(sum.NetUnits);
-            SummaryRoiText.Text = $"Retorno {(sum.RoiPct > 0 ? "+" : "")}{sum.RoiPct.ToString("F1", PtBr)}%";
+            SummaryNetProfitText.ToolTip = $"{CasinoDisplayText.FormatChipMoneyExact(sum.NetUnits, chipValue)} ({FormatSigned(sum.NetUnits)} un. · ficha {chipLabel})";
+            SummaryRoiText.Text = $"{FormatSigned(sum.NetUnits)} un. · Retorno {(sum.RoiPct > 0 ? "+" : "")}{sum.RoiPct.ToString("F1", PtBr)}%";
 
             SummaryHitRateText.Text = $"{sum.HitRatePct.ToString("F1", PtBr)}%";
             SummaryHitsRatioText.Text = $"{sum.Hits} de {sum.BetsSettled} apostas";
@@ -771,15 +844,21 @@ namespace Korvus.Controls
                 _ => "Atual: nenhuma"
             };
 
-            SummaryDrawdownText.Text = sum.MaxDrawdownUnits > 0 ? $"-{sum.MaxDrawdownUnits.ToString("N0", PtBr)} un." : "0 un.";
+            SummaryDrawdownText.Text = sum.MaxDrawdownUnits > 0
+                ? CasinoDisplayText.FormatChipMoney(-sum.MaxDrawdownUnits, chipValue)
+                : "$0";
+            SummaryDrawdownText.ToolTip = sum.MaxDrawdownUnits > 0
+                ? $"{CasinoDisplayText.FormatChipMoneyExact(-sum.MaxDrawdownUnits, chipValue)} (-{sum.MaxDrawdownUnits.ToString("N0", PtBr)} un. · ficha {chipLabel})"
+                : "Sem queda registrada";
+            string ddUnitsSuffix = sum.MaxDrawdownUnits > 0 ? $"-{sum.MaxDrawdownUnits.ToString("N0", PtBr)} un. · " : string.Empty;
             SummaryParoliText.Text = sum.HasPendingBet
-                ? $"Paroli {sum.CurrentParoliMultiplier}x, aposta em curso"
-                : $"Paroli {sum.CurrentParoliMultiplier}x";
+                ? $"{ddUnitsSuffix}Paroli {sum.CurrentParoliMultiplier}x, aposta em curso"
+                : $"{ddUnitsSuffix}Paroli {sum.CurrentParoliMultiplier}x";
 
             SummaryStopReasonText.Text = sum.StopReason ?? string.Empty;
             SummaryStopReasonText.Visibility = string.IsNullOrEmpty(sum.StopReason) ? Visibility.Collapsed : Visibility.Visible;
 
-            bool curveChanged = !_hasRenderedChart || !AreCurvesEqual(_lastEquityCurve, sum.EquityCurve);
+            bool curveChanged = !_hasRenderedChart || _lastChartChipValue != chipValue || !AreCurvesEqual(_lastEquityCurve, sum.EquityCurve);
             _lastEquityCurve = sum.EquityCurve;
             if (curveChanged)
                 RenderEquityChart(_lastEquityCurve, forceRedraw: true);
@@ -800,7 +879,9 @@ namespace Korvus.Controls
         {
             double w = EquityChartCanvas.ActualWidth;
             double h = EquityChartCanvas.ActualHeight;
+            int chipValue = ActiveSimulationChipValue;
             if (!forceRedraw && _hasRenderedChart &&
+                _lastChartChipValue == chipValue &&
                 Math.Abs(w - _lastChartWidth) < 0.5 &&
                 Math.Abs(h - _lastChartHeight) < 0.5)
             {
@@ -809,6 +890,7 @@ namespace Korvus.Controls
 
             _lastChartWidth = w;
             _lastChartHeight = h;
+            _lastChartChipValue = chipValue;
             _hasRenderedChart = true;
 
             EquityChartCanvas.Children.Clear();
@@ -830,7 +912,10 @@ namespace Korvus.Controls
                 if (curve[i] > maxVal) maxVal = curve[i];
             }
 
-            EquityChartRangeText.Text = $"Banca em {curve.Count - 1} apostas: entre {FormatSigned(minVal)} e {FormatSigned(maxVal)} un.";
+            string chipLabel = CasinoDisplayText.FormatChipLabel(chipValue);
+            string minMoney = CasinoDisplayText.FormatChipMoney(minVal, chipValue);
+            string maxMoney = CasinoDisplayText.FormatChipMoney(maxVal, chipValue);
+            EquityChartRangeText.Text = $"Banca em {curve.Count - 1} apostas (ficha {chipLabel}): entre {minMoney} e {maxMoney} ({FormatSigned(minVal)} a {FormatSigned(maxVal)} un.)";
 
             if (w < 20 || h < 20)
                 return;
@@ -930,6 +1015,36 @@ namespace Korvus.Controls
             }
         }
 
+        private void SimulationChipComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressUiEvents || _manager == null) return;
+            string tag = (SimulationChipComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "1000";
+            if (int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int chipValue))
+            {
+                ApplySimulationChipValue(chipValue);
+            }
+        }
+
+        private void LiveChipPill_Checked(object sender, RoutedEventArgs e)
+        {
+            if (_suppressUiEvents || _manager == null) return;
+            if (sender is RadioButton rb &&
+                int.TryParse(rb.Tag?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int chipValue))
+            {
+                ApplySimulationChipValue(chipValue);
+            }
+        }
+
+        private void ApplySimulationChipValue(int chipValue)
+        {
+            if (_manager == null) return;
+            int normalized = CasinoSettings.NormalizeSimulationChipValue(chipValue);
+            if (_manager.Settings.SimulationChipValue == normalized)
+                return;
+
+            _manager.UpdateSettings(s => s.SimulationChipValue = normalized);
+        }
+
         private static Brush GetColorBrush(string color) => color switch
         {
             "Vermelho" => BallRed,
@@ -982,6 +1097,44 @@ namespace Korvus.Controls
             if (_suppressUiEvents || _manager == null) return;
             bool enabled = LivePreviewCheckBox.IsChecked == true;
             _manager.UpdateSettings(s => s.ShowLivePreview = enabled);
+        }
+
+        private void UpdateAntiAfkUiState()
+        {
+            int intervalSec = (int)Math.Round(AntiAfkIntervalSlider.Value);
+            AntiAfkIntervalLabel.Text = $"{intervalSec} s";
+            AntiAfkIntervalPanel.Visibility = AntiAfkCheckBox.IsChecked == true
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
+        private void AntiAfkSetting_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_suppressUiEvents || _manager == null) return;
+
+            UpdateAntiAfkUiState();
+            if (sender is Slider)
+            {
+                _antiAfkDebounceTimer.Stop();
+                _antiAfkDebounceTimer.Start();
+            }
+            else
+            {
+                _antiAfkDebounceTimer.Stop();
+                CommitAntiAfkSettings();
+            }
+        }
+
+        private void CommitAntiAfkSettings()
+        {
+            if (_manager == null) return;
+            bool enabled = AntiAfkCheckBox.IsChecked == true;
+            int intervalSec = Math.Clamp((int)Math.Round(AntiAfkIntervalSlider.Value), 30, 240);
+            _manager.UpdateSettings(s =>
+            {
+                s.AntiAfkEnabled = enabled;
+                s.AntiAfkIntervalSeconds = intervalSec;
+            });
         }
 
         private void StrategyFilter_Changed(object sender, RoutedEventArgs e)
@@ -1185,6 +1338,7 @@ namespace Korvus.Controls
         public void Dispose()
         {
             _sliderDebounceTimer.Stop();
+            _antiAfkDebounceTimer.Stop();
             if (_manager != null)
             {
                 _manager.StateUpdated -= OnCasinoStateUpdated;

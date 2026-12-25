@@ -83,10 +83,11 @@ namespace Korvus.Casino
 
         public static (int X0, int Y0, int X1, int Y1) GetDiamondRoi(int width, int height)
         {
-            int cx = (int)(width * 0.500);
-            int cy = (int)(height * 0.162);
-            int halfW = (int)(height * 0.038);
-            int halfH = (int)(height * 0.026);
+            double s = RouletteCore.GetUiScale(width, height);
+            int cx = (int)Math.Round(width * 0.500);
+            int cy = (int)Math.Round(175.0 * s);
+            int halfW = Math.Max(8, (int)Math.Round(41.0 * s));
+            int halfH = Math.Max(6, (int)Math.Round(28.0 * s));
             int x0 = Math.Clamp(cx - halfW, 0, Math.Max(0, width - 2));
             int y0 = Math.Clamp(cy - halfH, 0, Math.Max(0, height - 2));
             int x1 = Math.Clamp(cx + halfW, x0 + 1, width);
@@ -225,7 +226,9 @@ namespace Korvus.Casino
         {
             bool[] vis = new bool[w * h];
             var comps = new List<DigitComponent>();
-            int minH = Math.Max(16, (int)(h * 0.45));
+            int minH = Math.Max(10, (int)(h * 0.45));
+            int minW = Math.Max(3, (int)Math.Round(w * 0.06));
+            int minPts = Math.Max(18, (int)Math.Round((w * h) / 115.0));
             var queue = new Queue<(int Y, int X)>();
             var pts = new List<(int Y, int X)>();
 
@@ -261,7 +264,7 @@ namespace Korvus.Casino
 
                     int bw = maxX - minX + 1;
                     int bh = maxY - minY + 1;
-                    if (pts.Count >= 40 && bh >= minH && bw >= 5)
+                    if (pts.Count >= minPts && bh >= minH && bw >= minW)
                     {
                         byte[] sub = new byte[bw * bh];
                         foreach (var (py, px) in pts)

@@ -35,6 +35,13 @@ namespace Korvus.Casino
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         private struct BITMAPINFOHEADER
         {
             public uint biSize;
@@ -86,6 +93,14 @@ namespace Korvus.Casino
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -247,13 +262,56 @@ namespace Korvus.Casino
                             return null;
                     }
 
-                    int byteCount = w * h * 4;
+                    int outLeft = left;
+                    int outTop = top;
+                    int outW = w;
+                    int outH = h;
+                    int offsetX = 0;
+                    int offsetY = 0;
+
+                    if (GetClientRect(hwnd, out RECT clientRect))
+                    {
+                        var clientOrigin = new POINT { X = 0, Y = 0 };
+                        if (ClientToScreen(hwnd, ref clientOrigin))
+                        {
+                            int cw = clientRect.Right - clientRect.Left;
+                            int ch = clientRect.Bottom - clientRect.Top;
+                            int ox = clientOrigin.X - left;
+                            int oy = clientOrigin.Y - top;
+                            if (cw > 200 && ch > 200 && ox >= 0 && oy >= 0 && ox + cw <= w && oy + ch <= h)
+                            {
+                                outLeft = clientOrigin.X;
+                                outTop = clientOrigin.Y;
+                                outW = cw;
+                                outH = ch;
+                                offsetX = ox;
+                                offsetY = oy;
+                            }
+                        }
+                    }
+
+                    int byteCount = outW * outH * 4;
                     if (reuseBuffer == null || reuseBuffer.Length != byteCount)
                     {
                         reuseBuffer = new byte[byteCount];
                     }
-                    Marshal.Copy(bits, reuseBuffer, 0, byteCount);
-                    return new CapturedWindowFrame(hwnd, left, top, w, h, reuseBuffer, title);
+
+                    if (offsetX == 0 && offsetY == 0 && outW == w && outH == h)
+                    {
+                        Marshal.Copy(bits, reuseBuffer, 0, byteCount);
+                    }
+                    else
+                    {
+                        int srcStride = w * 4;
+                        int dstStride = outW * 4;
+                        for (int y = 0; y < outH; y++)
+                        {
+                            IntPtr srcRow = IntPtr.Add(bits, (offsetY + y) * srcStride + offsetX * 4);
+                            Marshal.Copy(srcRow, reuseBuffer, y * dstStride, dstStride);
+                        }
+                    }
+
+                    return new CapturedWindowFrame(hwnd, outLeft, outTop, outW, outH, reuseBuffer, title);
                 }
                 finally
                 {

@@ -103,7 +103,87 @@ namespace Korvus.Casino
             .Select((num, idx) => (num, idx))
             .ToDictionary(x => x.num, x => x.idx);
 
+        public const double ReferenceWidth = 1920.0;
+        public const double ReferenceHeight = 1080.0;
+        public const double ReferenceAspect = ReferenceWidth / ReferenceHeight;
+
+        // Measured across real 1920x1080 and 1080x1080 ROB RUN captures:
+        // - 2D HUD uses Unity CanvasScaler log-weighted blend (~70% width, ~30% height).
+        // - 3D roulette camera keeps fixed vertical FOV and pulls back along its view axis when
+        //   aspect < 16:9 so the front (widest) edge of the table stays inside the horizontal frustum.
+        private const double HudWidthWeight = 0.70;
+        private const double HudHeightWeight = 0.30;
+        private const double TablePerspectiveSlope = 0.2576;
+        private const double TableFrontPullback = 0.90;
+
         public static readonly IReadOnlyDictionary<string, (double X, double Y)> TableCoordsNorm;
+
+        /// <summary>Scale factor of ROB RUN's 2D HUD relative to the 1920x1080 reference layout.</summary>
+        public static double GetUiScale(int width, int height)
+        {
+            if (width <= 0 || height <= 0)
+                return 1.0;
+
+            return Math.Pow(width / ReferenceWidth, HudWidthWeight) *
+                   Math.Pow(height / ReferenceHeight, HudHeightWeight);
+        }
+
+        /// <summary>
+        /// Projects a 16:9 reference normalized table coordinate into normalized coordinates for any viewport aspect ratio.
+        /// Exact identity on 16:9 resolutions (e.g. 1920x1080, 2560x1440, 1280x720).
+        /// </summary>
+        public static (double X, double Y) ProjectTableCoord(double refNormX, double refNormY, int width, int height)
+        {
+            if (width <= 0 || height <= 0)
+                return (refNormX, refNormY);
+
+            double aspect = width / (double)height;
+            if (Math.Abs(aspect - ReferenceAspect) < 1e-4)
+                return (refNormX, refNormY);
+
+            double u = 2.0 * refNormX - 1.0;
+            double v = 2.0 * refNormY - 1.0;
+
+            if (aspect < ReferenceAspect)
+            {
+                double aspectRatio = ReferenceAspect / aspect;
+                double pullback = TableFrontPullback * (aspectRatio - 1.0);
+                double zRatio = 1.0 / (1.0 + pullback * (1.0 + TablePerspectiveSlope * v));
+                return (
+                    0.5 + 0.5 * u * aspectRatio * zRatio,
+                    0.5 + 0.5 * v * zRatio);
+            }
+
+            // Ultrawide (aspect > 16:9): vertical FOV stays fixed, extra width expands on both sides.
+            return (0.5 + 0.5 * u * (ReferenceAspect / aspect), refNormY);
+        }
+
+        public static bool TryGetTableCoordNorm(string target, int width, int height, out double normX, out double normY)
+        {
+            if (!TableCoordsNorm.TryGetValue(target, out var refCoord))
+            {
+                normX = 0;
+                normY = 0;
+                return false;
+            }
+
+            (normX, normY) = ProjectTableCoord(refCoord.X, refCoord.Y, width, height);
+            return true;
+        }
+
+        /// <summary>Approximate vertical scale of the 3D table cells relative to the 16:9 reference height fraction.</summary>
+        public static double GetTableVerticalScale(int width, int height)
+        {
+            if (width <= 0 || height <= 0)
+                return 1.0;
+
+            double aspect = width / (double)height;
+            if (aspect >= ReferenceAspect - 1e-4)
+                return 1.0;
+
+            double pullback = TableFrontPullback * (ReferenceAspect / aspect - 1.0);
+            return 1.0 / (1.0 + pullback);
+        }
 
         private static readonly Dictionary<string, string> DozenRanges = new()
         {

@@ -119,19 +119,21 @@ namespace Korvus.Visuality
 
             OverlayCanvas.Children.Clear();
 
-            double s = dipH / 1080.0;
+            double dipPerPx = pxHeight > 0 ? dipH / pxHeight : 1.0;
+            double s = RouletteCore.GetUiScale(pxWidth, pxHeight) * dipPerPx;
+            double tableYScale = RouletteCore.GetTableVerticalScale(pxWidth, pxHeight) * (dipH / RouletteCore.ReferenceHeight);
             double radius = Math.Max(6.5, 11.0 * s);
             double tail = Math.Max(6.5, 11.0 * s);
 
             foreach (string target in recommendation.TableTargets)
             {
-                if (!RouletteCore.TableCoordsNorm.TryGetValue(target, out var norm))
+                if (!RouletteCore.TryGetTableCoordNorm(target, pxWidth, pxHeight, out double normX, out double normY))
                     continue;
 
                 // A ponta para logo acima do número, sem cobri-lo; as casas 1 a 36 são mais altas que as demais.
                 bool isInnerNumber = target != "0" && int.TryParse(target, out _);
-                double offY = (isInnerNumber ? 46.0 : 26.0) * s;
-                AddTargetPin(norm.X * dipW, norm.Y * dipH - offY, radius, tail, Math.Max(1.0, 1.6 * s));
+                double offY = (isInnerNumber ? 46.0 : 26.0) * tableYScale;
+                AddTargetPin(normX * dipW, normY * dipH - offY, radius, tail, Math.Max(1.0, 1.6 * s));
             }
 
             foreach (var det in onnxDetections)
