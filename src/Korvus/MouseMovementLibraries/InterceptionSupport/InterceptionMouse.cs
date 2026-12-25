@@ -16,11 +16,13 @@ namespace MouseMovementLibraries.InterceptionSupport
     /// </summary>
     internal static class InterceptionMouseManager
     {
-        // interception.h: INTERCEPTION_MOUSE(i) = 0xA + i (10..19)
-        private const int MouseDeviceFirst = 0xA;
-        private const int MouseDeviceLast = 0x13;
+        // interception.h: INTERCEPTION_MOUSE(i) = INTERCEPTION_MAX_KEYBOARD + i + 1 = 10 + i + 1
+        // => first mouse device = 11 (0xB), last = 20 (0x14). Keyboard devices are 1..10.
+        private const int MouseDeviceFirst = 0xB;
+        private const int MouseDeviceLast = 0x14;
 
-        private const ushort FilterMouseAll = 0x1FFF;
+        // interception.h: INTERCEPTION_FILTER_MOUSE_ALL = 0xFFFF
+        private const ushort FilterMouseAll = 0xFFFF;
         private const ushort MouseMoveAbsoluteFlag = 0x0001;
         private const ushort MouseLeftButtonDownState = 0x0001;
         private const ushort MouseLeftButtonUpState = 0x0002;
@@ -58,6 +60,12 @@ namespace MouseMovementLibraries.InterceptionSupport
 
         [DllImport("interception.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int interception_send(IntPtr context, int device, ref InterceptionMouseStroke stroke, uint nstroke);
+
+        [DllImport("interception.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern uint interception_get_hardware_id(IntPtr context, int device, IntPtr hardwareIdBuffer, uint bufferSize);
+
+        [DllImport("interception.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern ushort interception_get_filter(IntPtr context, int device);
 
         private static readonly InterceptionPredicate MousePredicate = IsMouseDevice;
         private static readonly IntPtr MousePredicatePtr = Marshal.GetFunctionPointerForDelegate(MousePredicate);
@@ -118,6 +126,29 @@ namespace MouseMovementLibraries.InterceptionSupport
             return IntPtr.Zero;
         }
 
+        private static int FindActiveMouseDevice(IntPtr context)
+        {
+            IntPtr buffer = Marshal.AllocHGlobal(1024);
+            try
+            {
+                for (int device = MouseDeviceFirst; device <= MouseDeviceLast; device++)
+                {
+                    if (interception_get_hardware_id(context, device, buffer, 1024) > 0)
+                        return device;
+                }
+            }
+            catch
+            {
+                // probe é apenas otimização
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+
+            return -1;
+        }
+
         private static int IsMouseDevice(int device) =>
             device >= MouseDeviceFirst && device <= MouseDeviceLast ? 1 : 0;
 
@@ -146,7 +177,26 @@ namespace MouseMovementLibraries.InterceptionSupport
                     _context = context;
                     _connected = true;
                     _running = true;
-                    _lastMouseDevice = -1;
+
+                    // Seed the output device with a physically present mouse so macro-only moves
+                    // (aim assist without hand movement) work before the first captured stroke.
+                    int activeMouse = FindActiveMouseDevice(context);
+                    _lastMouseDevice = activeMouse;
+
+                    if (activeMouse >= 0)
+                    {
+                        ushort applied = interception_get_filter(context, activeMouse);
+                        LogManager.Log(LogLevel.Info,
+                            $"Interception ativo: mouse device {activeMouse}, filtro 0x{applied:X4} — movimento físico + macro combinados em um único evento.",
+                            true, 3500);
+                    }
+                    else
+                    {
+                        LogManager.Log(LogLevel.Warning,
+                            "Interception ativo, mas nenhum mouse físico respondeu ainda; o primeiro evento físico define o device.",
+                            true, 5000);
+                    }
+
                     Interlocked.Exchange(ref _macroX, 0);
                     Interlocked.Exchange(ref _macroY, 0);
                     Interlocked.Exchange(ref _pendingLeftDown, 0);
@@ -160,9 +210,6 @@ namespace MouseMovementLibraries.InterceptionSupport
                     };
                     _worker.Start();
 
-                    LogManager.Log(LogLevel.Info,
-                        "Interception ativo: movimento físico + macro combinados em um único evento.",
-                        true, 3500);
                     return true;
                 }
                 catch (DllNotFoundException)

@@ -341,7 +341,7 @@ namespace Korvus.Controls
                         string selectedMethod = AimSettings.NormalizeMouseMovementMethod(GetSelectedDropdownMethod(d));
                         HandleMouseMovementMethodChanged(selectedMethod);
                     };
-                }, tooltip: "How mouse movements are sent. Redragon (SendInput) works with any standard mouse; Arduino needs a compatible board.")
+                }, tooltip: "How mouse movements are sent. Redragon (SendInput) works with any standard mouse; Arduino needs a compatible board; Interception needs the Interception kernel driver installed and interception.dll x64 next to Korvus.exe.")
                 .AddDropdown("Arduino COM Port", d =>
                 {
                     uiManager.D_ArduinoComPort = d;
