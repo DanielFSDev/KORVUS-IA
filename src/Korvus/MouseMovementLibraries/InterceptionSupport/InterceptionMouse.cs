@@ -1,4 +1,5 @@
 using Other;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -13,6 +14,9 @@ namespace MouseMovementLibraries.InterceptionSupport
     /// so the OS and the game see one continuous physical-device stream.
     /// Requires the Interception driver installed and interception.dll (x64) next to
     /// Korvus.exe, in bin\ or in System32.
+    ///
+    /// Diagnostics: writes interception.log next to Korvus.exe (devices found, filter,
+    /// stroke/macro/send counters every 5s). Ask for that file when troubleshooting.
     /// </summary>
     internal static class InterceptionMouseManager
     {
@@ -23,11 +27,13 @@ namespace MouseMovementLibraries.InterceptionSupport
 
         // interception.h: INTERCEPTION_FILTER_MOUSE_ALL = 0xFFFF
         private const ushort FilterMouseAll = 0xFFFF;
+
         private const ushort MouseMoveAbsoluteFlag = 0x0001;
         private const ushort MouseLeftButtonDownState = 0x0001;
         private const ushort MouseLeftButtonUpState = 0x0002;
 
         private const int PollTimeoutMs = 2;
+        private const int SummaryIntervalMs = 5000;
 
         [StructLayout(LayoutKind.Explicit, Size = 20)]
         private struct InterceptionMouseStroke
@@ -84,6 +90,45 @@ namespace MouseMovementLibraries.InterceptionSupport
         private static int _pendingLeftDown;
         private static int _pendingLeftUp;
 
+        // ---- Diagnostics (interception.log next to Korvus.exe) ----
+        private static readonly string DiagLogPath = Path.Combine(AppContext.BaseDirectory, "interception.log");
+        private static readonly object DiagLock = new();
+        private static long _diagMaxBytes = 2 * 1024 * 1024;
+
+        // Counters touched by the worker thread only (plain fields OK).
+        private static int _statPhysStrokes;
+        private static int _statPhysButtonStrokes;
+        private static long _statPhysDx;
+        private static long _statPhysDy;
+        private static int _statCombinedSends;
+        private static int _statMacroFlushes;
+        private static long _statMacroX;
+        private static long _statMacroY;
+        private static int _statSendFailures;
+        private static int _statRecvFailures;
+        private static int _statMacroDroppedNoDevice;
+
+        private static void Diag(string message)
+        {
+            try
+            {
+                lock (DiagLock)
+                {
+                    if (File.Exists(DiagLogPath) && new FileInfo(DiagLogPath).Length > _diagMaxBytes)
+                    {
+                        string old = DiagLogPath + ".old";
+                        try { File.Delete(old); } catch { }
+                        try { File.Move(DiagLogPath, old); } catch { }
+                    }
+                    File.AppendAllText(DiagLogPath, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+                }
+            }
+            catch
+            {
+                // logging best-effort
+            }
+        }
+
         static InterceptionMouseManager()
         {
             InstallDllResolver();
@@ -97,10 +142,12 @@ namespace MouseMovementLibraries.InterceptionSupport
             {
                 NativeLibrary.SetDllImportResolver(typeof(InterceptionMouseManager).Assembly, ResolveInterceptionDll);
                 _resolverInstalled = true;
+                Diag("dll resolver instalado");
             }
-            catch
+            catch (Exception ex)
             {
                 // Resolver é opcional: o carregamento padrão (pasta do exe / System32) continua valendo.
+                Diag($"dll resolver NAO instalado: {ex.Message}");
             }
         }
 
@@ -120,9 +167,13 @@ namespace MouseMovementLibraries.InterceptionSupport
             foreach (string candidate in candidates)
             {
                 if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out IntPtr handle))
+                {
+                    Diag($"dll carregada: {candidate}");
                     return handle;
+                }
             }
 
+            Diag("interception.dll NAO encontrada (pasta do exe, bin\\ e System32)");
             return IntPtr.Zero;
         }
 
@@ -133,7 +184,8 @@ namespace MouseMovementLibraries.InterceptionSupport
             {
                 for (int device = MouseDeviceFirst; device <= MouseDeviceLast; device++)
                 {
-                    if (interception_get_hardware_id(context, device, buffer, 1024) > 0)
+                    uint size = interception_get_hardware_id(context, device, buffer, 1024);
+                    if (size > 0)
                         return device;
                 }
             }
@@ -149,6 +201,37 @@ namespace MouseMovementLibraries.InterceptionSupport
             return -1;
         }
 
+        private static void LogDeviceProbe(IntPtr context)
+        {
+            IntPtr buffer = Marshal.AllocHGlobal(1024);
+            try
+            {
+                for (int device = MouseDeviceFirst; device <= MouseDeviceLast; device++)
+                {
+                    uint size = interception_get_hardware_id(context, device, buffer, 1024);
+                    ushort filter = interception_get_filter(context, device);
+                    if (size > 0)
+                    {
+                        int len = (int)Math.Min(size, 256u);
+                        string hwid = Marshal.PtrToStringAnsi(buffer, len)?.Trim('\0') ?? "";
+                        Diag($"device {device}: hwid len={size} '{hwid}' filtro=0x{filter:X4}");
+                    }
+                    else
+                    {
+                        Diag($"device {device}: ausente/vazio (filtro=0x{filter:X4})");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Diag($"probe falhou: {ex.Message}");
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
         private static int IsMouseDevice(int device) =>
             device >= MouseDeviceFirst && device <= MouseDeviceLast ? 1 : 0;
 
@@ -161,18 +244,24 @@ namespace MouseMovementLibraries.InterceptionSupport
                 if (_context != IntPtr.Zero)
                     return true;
 
+                Diag($"=== CONNECT === exe={Environment.ProcessPath} elevado={Environment.IsPrivilegedProcess} versao={typeof(InterceptionMouseManager).Assembly.GetName().Version}");
+
                 try
                 {
                     IntPtr context = interception_create_context();
                     if (context == IntPtr.Zero)
                     {
+                        Diag("create_context retornou 0 (driver nao instalado / sem privilegio / PC nao reiniciado apos instalar)");
                         LogManager.Log(LogLevel.Error,
                             "Interception: driver não respondeu. Instale o Interception (install-interception.exe /install) e reinicie o PC.",
                             true, 7000);
                         return false;
                     }
 
+                    Diag($"context ok 0x{context.ToInt64():X}");
                     interception_set_filter(context, MousePredicatePtr, FilterMouseAll);
+                    Diag("filtro MOUSE_ALL aplicado; probe de devices 11..20:");
+                    LogDeviceProbe(context);
 
                     _context = context;
                     _connected = true;
@@ -186,12 +275,14 @@ namespace MouseMovementLibraries.InterceptionSupport
                     if (activeMouse >= 0)
                     {
                         ushort applied = interception_get_filter(context, activeMouse);
+                        Diag($"device escolhido: {activeMouse} filtro=0x{applied:X4}");
                         LogManager.Log(LogLevel.Info,
                             $"Interception ativo: mouse device {activeMouse}, filtro 0x{applied:X4} — movimento físico + macro combinados em um único evento.",
                             true, 3500);
                     }
                     else
                     {
+                        Diag("nenhum mouse fisico respondeu ao probe; primeiro evento fisico definira o device");
                         LogManager.Log(LogLevel.Warning,
                             "Interception ativo, mas nenhum mouse físico respondeu ainda; o primeiro evento físico define o device.",
                             true, 5000);
@@ -212,15 +303,17 @@ namespace MouseMovementLibraries.InterceptionSupport
 
                     return true;
                 }
-                catch (DllNotFoundException)
+                catch (DllNotFoundException ex)
                 {
+                    Diag($"DllNotFoundException: {ex.Message}");
                     LogManager.Log(LogLevel.Error,
                         "Interception: interception.dll (x64) não encontrada. Coloque a DLL ao lado do Korvus.exe, em bin\\ ou no System32.",
                         true, 8000);
                     return false;
                 }
-                catch (BadImageFormatException)
+                catch (BadImageFormatException ex)
                 {
+                    Diag($"BadImageFormatException: {ex.Message}");
                     LogManager.Log(LogLevel.Error,
                         "Interception: interception.dll precisa ser a versão 64 bits.",
                         true, 7000);
@@ -228,6 +321,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                 }
                 catch (Exception ex)
                 {
+                    Diag($"falha ao conectar: {ex}");
                     LogManager.Log(LogLevel.Error, $"Interception falhou ao conectar: {ex.Message}", true, 6000);
                     return false;
                 }
@@ -241,6 +335,7 @@ namespace MouseMovementLibraries.InterceptionSupport
                 if (_context == IntPtr.Zero)
                     return;
 
+                Diag("=== DISPOSE ===");
                 _connected = false;
                 _running = false;
                 try { _worker?.Join(1500); } catch { }
@@ -278,8 +373,51 @@ namespace MouseMovementLibraries.InterceptionSupport
             return true;
         }
 
+        private static bool SendStroke(IntPtr context, int device, ref InterceptionMouseStroke stroke)
+        {
+            int sent = interception_send(context, device, ref stroke, 1);
+            if (sent <= 0)
+            {
+                _statSendFailures++;
+                return false;
+            }
+            return true;
+        }
+
+        private static void EmitSummaryIfDue(ref long nextSummaryMs)
+        {
+            long now = Environment.TickCount64;
+            if (now < nextSummaryMs)
+                return;
+            nextSummaryMs = now + SummaryIntervalMs;
+
+            if (_statPhysStrokes == 0 && _statCombinedSends == 0 && _statMacroFlushes == 0 &&
+                _statMacroDroppedNoDevice == 0 && _statSendFailures == 0 && _statRecvFailures == 0)
+                return;
+
+            Diag($"resumo 5s: fisicos={_statPhysStrokes} (dx={_statPhysDx} dy={_statPhysDy} botoes={_statPhysButtonStrokes}) " +
+                 $"combinados={_statCombinedSends} macroFlush={_statMacroFlushes} (dx={_statMacroX} dy={_statMacroY}) " +
+                 $"semDevice={_statMacroDroppedNoDevice} sendFail={_statSendFailures} recvFail={_statRecvFailures} " +
+                 $"device={_lastMouseDevice}");
+
+            _statPhysStrokes = 0;
+            _statPhysButtonStrokes = 0;
+            _statPhysDx = 0;
+            _statPhysDy = 0;
+            _statCombinedSends = 0;
+            _statMacroFlushes = 0;
+            _statMacroX = 0;
+            _statMacroY = 0;
+            _statSendFailures = 0;
+            _statRecvFailures = 0;
+            _statMacroDroppedNoDevice = 0;
+        }
+
         private static void WorkerLoop()
         {
+            long nextSummaryMs = Environment.TickCount64 + SummaryIntervalMs;
+            int loggedDevice = -1;
+
             while (_running)
             {
                 IntPtr context = _context;
@@ -289,13 +427,27 @@ namespace MouseMovementLibraries.InterceptionSupport
                 int device = interception_wait_with_timeout(context, PollTimeoutMs);
                 if (device >= MouseDeviceFirst && device <= MouseDeviceLast)
                 {
-                    _lastMouseDevice = device;
+                    if (device != _lastMouseDevice)
+                    {
+                        _lastMouseDevice = device;
+                        if (device != loggedDevice)
+                        {
+                            loggedDevice = device;
+                            Diag($"stroke fisico recebido do device {device}");
+                        }
+                    }
+
                     var stroke = new InterceptionMouseStroke();
                     if (interception_receive(context, device, ref stroke, 1) > 0)
                     {
                         FlushPendingClicks(context, device);
                         HandleStroke(context, device, ref stroke);
+                        EmitSummaryIfDue(ref nextSummaryMs);
                         continue;
+                    }
+                    else
+                    {
+                        _statRecvFailures++;
                     }
                 }
 
@@ -305,6 +457,18 @@ namespace MouseMovementLibraries.InterceptionSupport
                     FlushPendingClicks(context, fallbackDevice);
                     FlushMacroMovement(context, fallbackDevice);
                 }
+                else if (_connected)
+                {
+                    int pendingX = Volatile.Read(ref _macroX);
+                    int pendingY = Volatile.Read(ref _macroY);
+                    if ((pendingX != 0 || pendingY != 0) && Interlocked.CompareExchange(ref _macroX, 0, pendingX) == pendingX)
+                    {
+                        Interlocked.Exchange(ref _macroY, 0);
+                        _statMacroDroppedNoDevice++;
+                    }
+                }
+
+                EmitSummaryIfDue(ref nextSummaryMs);
             }
         }
 
@@ -315,15 +479,23 @@ namespace MouseMovementLibraries.InterceptionSupport
             if (!isRelativeMove)
             {
                 // Botão/roda/absoluto: passa intacto (depois de escoar macro pendente para preservar ordem).
+                _statPhysButtonStrokes++;
                 FlushMacroMovement(context, device);
-                interception_send(context, device, ref stroke, 1);
+                SendStroke(context, device, ref stroke);
                 return;
             }
+
+            _statPhysStrokes++;
+            _statPhysDx += stroke.x;
+            _statPhysDy += stroke.y;
 
             int macroX = Interlocked.Exchange(ref _macroX, 0);
             int macroY = Interlocked.Exchange(ref _macroY, 0);
             int totalX = stroke.x + macroX;
             int totalY = stroke.y + macroY;
+            _statMacroX += macroX;
+            _statMacroY += macroY;
+
             if (totalX == 0 && totalY == 0)
                 return;
 
@@ -332,18 +504,22 @@ namespace MouseMovementLibraries.InterceptionSupport
                 x = totalX,
                 y = totalY
             };
-            interception_send(context, device, ref combined, 1);
+            if (SendStroke(context, device, ref combined))
+                _statCombinedSends++;
         }
 
         private static void FlushMacroMovement(IntPtr context, int device)
         {
             int macroX = Interlocked.Exchange(ref _macroX, 0);
             int macroY = Interlocked.Exchange(ref _macroY, 0);
+            _statMacroX += macroX;
+            _statMacroY += macroY;
             if (macroX == 0 && macroY == 0)
                 return;
 
             var stroke = new InterceptionMouseStroke { x = macroX, y = macroY };
-            interception_send(context, device, ref stroke, 1);
+            if (SendStroke(context, device, ref stroke))
+                _statMacroFlushes++;
         }
 
         private static void FlushPendingClicks(IntPtr context, int device)
@@ -355,14 +531,14 @@ namespace MouseMovementLibraries.InterceptionSupport
                 if (downs > 0)
                 {
                     var s = new InterceptionMouseStroke { state = MouseLeftButtonDownState };
-                    interception_send(context, device, ref s, 1);
+                    SendStroke(context, device, ref s);
                     downs--;
                 }
 
                 if (ups > 0)
                 {
                     var s = new InterceptionMouseStroke { state = MouseLeftButtonUpState };
-                    interception_send(context, device, ref s, 1);
+                    SendStroke(context, device, ref s);
                     ups--;
                 }
             }
