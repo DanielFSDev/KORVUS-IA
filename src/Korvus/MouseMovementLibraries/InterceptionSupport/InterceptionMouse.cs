@@ -234,8 +234,9 @@ namespace MouseMovementLibraries.InterceptionSupport
             {
                 Diag($"interception.dll ausente ({reason}); baixando release oficial v1.0.1...");
                 string zip = DownloadInterceptionZip();
-                bool ok = TryExtractZipEntry(zip, "library/x64/interception.dll", dest);
-                Diag(ok ? $"dll x64 extraida para {dest}" : "entrada library/x64/interception.dll nao encontrada no zip");
+                string archEntry = Environment.Is64BitProcess ? "library/x64/interception.dll" : "library/x86/interception.dll";
+                bool ok = TryExtractZipEntry(zip, archEntry, dest);
+                Diag(ok ? $"dll {(Environment.Is64BitProcess ? "x64" : "x86")} extraida para {dest}" : $"entrada {archEntry} nao encontrada no zip");
                 return ok && File.Exists(dest);
             }
             catch (Exception ex)
