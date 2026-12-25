@@ -540,13 +540,11 @@ namespace MouseMovementLibraries.InterceptionSupport
                     if (activeMouse >= 0)
                     {
                         ushort applied = interception_get_filter(context, activeMouse);
-                        Diag($"device escolhido: {activeMouse} filtro=0x{applied:X4}");
-                        if (applied == 0)
-                        {
-                            Diag("AVISO: filtro do device ativo continua 0 apos set_filter (driver/DLL incompativeis ou filtro recusado)");
-                        }
+                        // O get_filter retorna 0 mesmo com o filtro funcionando em alguns drivers/DLLs
+                        // (a prova real de captura é o contador "fisicos" nos resumos 5s).
+                        Diag($"device escolhido: {activeMouse} (get_filter=0x{applied:X4}; validacao real = fisicos>0)");
                         LogManager.Log(LogLevel.Info,
-                            $"Interception ativo: mouse device {activeMouse}, filtro 0x{applied:X4} — movimento físico + macro combinados em um único evento.",
+                            $"Interception ativo: mouse device {activeMouse} — movimento físico + macro combinados em um único evento.",
                             true, 3500);
                     }
                     else
