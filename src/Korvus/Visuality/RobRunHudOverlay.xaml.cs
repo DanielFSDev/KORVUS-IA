@@ -264,7 +264,7 @@ namespace Korvus.Visuality
             }
         }
 
-        internal void UpdateHud(RobRunSessionInfo info, RobRunFarmSnapshot? farm, string aiStatusText, bool aiPaused, RobRunRosterSnapshot? roster = null)
+        internal void UpdateHud(RobRunSessionInfo info, RobRunFarmSnapshot? farm, string aiStatusText, bool aiPaused, RobRunRosterSnapshot? roster = null, string? loadedModel = null)
         {
             if (!IsVisible)
                 return;
@@ -420,6 +420,19 @@ namespace Korvus.Visuality
             {
                 PlayersText.Text = "—";
                 PlayersText.Foreground = MutedTextBrush;
+            }
+
+            // Model status row: ONNX model loaded (active) or not.
+            if (!string.IsNullOrEmpty(loadedModel) && !string.Equals(loadedModel, "N/A", StringComparison.OrdinalIgnoreCase))
+            {
+                string modelName = System.IO.Path.GetFileNameWithoutExtension(loadedModel);
+                ModelStatusText.Text = string.IsNullOrEmpty(modelName) ? "Ativo" : $"Ativo ({modelName})";
+                ModelStatusText.Foreground = DotOnline;
+            }
+            else
+            {
+                ModelStatusText.Text = "Inativo (sem modelo)";
+                ModelStatusText.Foreground = DotDanger;
             }
 
             // Held weapon/item row

@@ -1319,6 +1319,9 @@ namespace Korvus
 
         private static (string Text, bool IsPaused) BuildHudAiStatus(RobRunSessionInfo info)
         {
+            if (Dictionary.lastLoadedModel == "N/A")
+                return ("Modelo OFF", true);
+
             if (AIManager.ExternalAbBenchmarkPause)
                 return ("Pausada (Bench A/B)", true);
 
@@ -1429,7 +1432,7 @@ namespace Korvus
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bin", "robrun_roster.json"));
             _rosterMonitor.EnsureRunning();
 
-            _robRunHudOverlay.UpdateHud(info, farm, aiText, aiPaused, _rosterMonitor.Snapshot);
+            _robRunHudOverlay.UpdateHud(info, farm, aiText, aiPaused, _rosterMonitor.Snapshot, Dictionary.lastLoadedModel);
         }
 
         private void HudOverlaySessionButton_Click(object sender, RoutedEventArgs e)

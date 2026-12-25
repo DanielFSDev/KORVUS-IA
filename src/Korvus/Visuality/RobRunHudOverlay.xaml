@@ -121,6 +121,15 @@
                 <TextBlock x:Name="PlayersText" Grid.Column="1" Text="—" Foreground="#D0FFFFFF" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.8" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             </Grid>
 
+            <Grid x:Name="ModelRow" Margin="0,0,0,1.5">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="44"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Modelo" Foreground="#7AFFFFFF" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.8"/>
+                <TextBlock x:Name="ModelStatusText" Grid.Column="1" Text="—" Foreground="#A0FFFFFF" FontFamily="{StaticResource Atkinson Hyperlegible}" FontSize="8.8" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            </Grid>
+
             <Grid x:Name="RoleRow" Margin="0,0,0,1.5">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="44"/>
